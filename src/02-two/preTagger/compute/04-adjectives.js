@@ -1,4 +1,5 @@
 import { isKanji } from '../../../01-one/tokenizer/methods/lib.js'
+import lexicon from '../../../01-one/lexicon/lexicon.js'
 
 const reason = 'adjSuffix'
 
@@ -40,4 +41,32 @@ const nounSuffixes = function (terms, setTag, world) {
   })
 }
 
-export default { adjSuffixes, nounSuffixes }
+// お元気, ご家族 - a word with an honorific prefix is whatever it was without one
+const prefix = /^[おご御]/
+const scriptOnly = new Set(['Kanji', 'Hiragana', 'Katakana', 'Ascii'])
+const keep = ['Adjective', 'NaAdjective', 'IAdjective', 'SuruVerb']
+
+const honorificPrefix = function (terms, setTag, world) {
+  terms.forEach(term => {
+    const str = term.text
+    if (str.length < 2 || !prefix.test(str) || !isKanji(str[1]) || [...term.tags].some(t => !scriptOnly.has(t))) {
+      return
+    }
+    const rest = str.slice(1)
+    if (!Object.prototype.hasOwnProperty.call(lexicon, rest)) {
+      return
+    }
+    const tags = [].concat(lexicon[rest])
+    // お待ち, お願い - a verb's stem, with お on it, is a noun
+    if (tags.includes('Verb') && !tags.includes('VerbStem')) {
+      return
+    }
+    const found = keep.filter(tag => tags.includes(tag))
+    if (found.length === 0 || tags.includes('Noun')) {
+      found.push('Noun')
+    }
+    found.forEach(tag => setTag([term], tag, world, null, 'honorificPrefix'))
+  })
+}
+
+export default { adjSuffixes, nounSuffixes, honorificPrefix }

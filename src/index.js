@@ -5,6 +5,7 @@ import tokenizer from './01-one/tokenizer/plugin.js'
 import output from './01-one/output/plugin.js'
 import tagset from './02-two/tagset/plugin.js'
 import preTagger from './02-two/preTagger/plugin.js'
+import leftRight from './02-two/leftRight/plugin.js'
 import version from './_version.js'
 import { methods as lexMethods } from './01-one/lexicon/api.js'
 import toNumber from './01-one/numbers/kanji-number.js'
@@ -19,6 +20,7 @@ nlp.plugin(tagset)
 nlp.plugin(lexicon)
 nlp.plugin(output)
 nlp.plugin(romanji)
+nlp.plugin(leftRight)
 nlp.plugin(preTagger)
 nlp.plugin(numbers)
 nlp.plugin(nouns)

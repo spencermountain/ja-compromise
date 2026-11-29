@@ -31,8 +31,6 @@ export default [
   '特に',
   '例えば',
   'つまり',
-  '次に',
-  '最後に',
   'また',
   'さらに',
   '別々に',
@@ -105,8 +103,6 @@ export default [
   'ああ',//ah; yes	N4
   '敢えて',
   'あえて',//dare to; daringly; deliberately; purposely ~	N1
-  '間に',
-  'あいだに',//while/during~ something happened	N4
   'あくまでも',//to the end; persistently; absolutely; is still very ~	N1
   'あまり',//so much… that	N3
   'あまりにも',//too much; so much… that; excessively ~	N3
@@ -115,8 +111,6 @@ export default [
   'あんのじょう',//just as one thought; as usual; sure enough	N1
   'あらかじめ',//beforehand; in advance; previously​	N1
   'あるいは',//or; either; maybe; perhaps; possibly ~	N2
-  '後で',
-  'あとで',//after~; later	N4
   'ばかりに',//simply because; on account of~ (negative result)	N2
   '別に～ない',
   'べつに～ない',//not really, not particularly	N3
@@ -159,7 +153,6 @@ export default [
   'はたして',//as was expected; sure enough; really; actually ~	N2
   '非常に',
   'ひじょうに',//extremely	N4
-  '一人',
   'ひとり',//one person​; alone; single	N5
   '一番',
   'いちばん',//number one; first; 1st, first place​; best; most​	N5
@@ -227,8 +220,6 @@ export default [
   'まだ',//still; not yet	N5
   'まだ～ていません',//have not yet ~	N5
   'まだしも',//rather; better​ ~	N2
-  'までに',//by; by the time; indicates time limit	N4
-  '前に',
   'まえに',//before; in front of~	N5
   '万一',
   'まんいち',//emergency; unlikely event​; by some chance; by some possibility	N3
@@ -240,9 +231,9 @@ export default [
   'まったく～ない',//not at all ~	N2
   'まず',//first of all	N4
   'めったに～ない',//hardly; rarely; seldom	N3
-  'みんな',//all; everyone; everybody	N5
   'みたいに',//like; similar to ~	N4
   'もはや',//already; now; no longer; not anymore	N1
   'もし',//if; in case; supposing	N4
+  '久しぶりに',
   'もしかしたら',//perhaps; maybe; perchance; by any chance ~	N3
 ]

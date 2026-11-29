@@ -1,6 +1,7 @@
 import femaleNames from './people/femaleNames.js'
 import maleNames from './people/maleNames.js'
 import lastNames from './people/lastNames.js'
+import commonLastNames from './people/commonLastNames.js'
 import cities from './places/cities.js'
 import countries from './places/countries.js'
 import adjectivesI from './adjectives-i.js'
@@ -35,6 +36,8 @@ const data = [
   // [femaleNames, 'FemaleName'],
   // [maleNames, 'MaleName'],
   // [lastNames, 'LastName'],
+  // the common ones only - and first, so a city or a noun of the same spelling wins
+  [commonLastNames, 'LastName'],
   [cities, 'City'],
   [countries, 'Country'],
   [nouns, 'Noun'],

@@ -1,6 +1,7 @@
 // 一段 (ichidan/ru-verb) dictionary-forms
 export default [
 ,
+  '問い合わせる', '着替える',
   'あげる',
   'さげる',
   'なげる',
@@ -358,4 +359,5 @@ export default [
   '揺れる', '外れる',
   // katakana-stem verbs
   'キレる', 'ウケる', 'モテる', 'バレる', 'ズレる', 'ブレる', 'コケる', 'ボケる', 'イケる',
+  'やめる', 'かたづける',
 ]

@@ -1,5 +1,8 @@
 // 五段 (godan/u-verb) dictionary-forms
 export default [
+  // two verbs, as one
+  '落ち着く', '申し込む', '取り扱う',
+  '振る', '去る',
   'ふける',
   '蹴る',
   '耽る',
@@ -563,4 +566,8 @@ export default [
   '齧る',
   // verbs made from loanwords and slang - their stems are katakana
   'ググる', 'バズる', 'サボる', 'ミスる', 'パクる', 'ディスる', 'メモる', 'ダブる', 'トラブる', 'ハモる', 'パニクる', 'テンパる', 'ハマる', 'ビビる', 'キョドる', 'スベる',
+  // everyday verbs the tokenizer was cutting in half - やり|ます, 鳴っています
+  'やる', 'おろす', '下ろす', 'なくす', '無くす', '失くす', '鳴る', '鳴く', '鳴らす', '蒸す', '止む',
+  'かく', 'あう', 'あそぶ', 'つくる', 'はいる', 'しる', 'あく', 'ぬぐ', 'はく', 'わらう',
+  '好く',
 ]

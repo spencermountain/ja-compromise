@@ -1,6 +1,7 @@
 import ownLexicon from '../../lexicon/lexicon.js'
 import deconjugate from '../../conjugate/deconjugate.js'
 import { isKanji, isHiragana } from './lib.js'
+import { endsInHelper } from './trie/verb-rule.js'
 
 // a particle can't be the first kana of a verb's okurigana - 「木で作った」
 // is 木 + で + 作った, not 木で + 作った
@@ -48,7 +49,8 @@ const attachOkurigana = function (arr, lexicon = ownLexicon) {
     let taken = i
     for (let o = end; o > i; o -= 1) {
       const candidate = head + arr.slice(i + 1, o + 1).join('')
-      if (candidate.length - head.length < 2) {
+      // 鳴って|います stays two terms
+      if (candidate.length - head.length < 2 || endsInHelper(candidate)) {
         continue
       }
       if (lexicon[candidate] || deconjugate(candidate)) {

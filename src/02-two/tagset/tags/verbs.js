@@ -5,7 +5,8 @@ export default {
   },
   ConditionalVerb: {
     aliases: [null, '条件形'],
-    is: 'Verb',
+    // an adjective has one too - 安ければ
+    is: undefined,
   },
   Passive: {
     aliases: [null, '受身'],

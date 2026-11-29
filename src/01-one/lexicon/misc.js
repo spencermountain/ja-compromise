@@ -49,6 +49,8 @@ const lex = {
   'はず': ['Noun', 'FormalNoun'],
   'つもり': ['Noun', 'FormalNoun'],
   'わけ': ['Noun', 'FormalNoun'],
+  // 夏の[ほう]が - 'the side that …', and not the interjection
+  'ほう': ['Noun', 'FormalNoun'],
 
   // ---- demonstratives (こそあど) ----
   'これ': ['Pronoun', 'Demonstrative'],
@@ -83,6 +85,12 @@ const lex = {
   'どうして': ['Adverb', 'QuestionWord'],
   'いくら': ['Noun', 'QuestionWord'],
   'いくつ': ['Noun', 'QuestionWord'],
+  'どちら': ['Pronoun', 'Demonstrative', 'QuestionWord'],
+  'どっち': ['Pronoun', 'Demonstrative', 'QuestionWord'],
+  'どなた': ['Noun', 'QuestionWord'],
+
+  // ---- 'everyone' is a noun - みんな|に, 家族|みんな - though it's listed with the adverbs ----
+  'みんな': ['Noun', 'Pronoun'],
 
   // ---- irregular adnominals (連体詞) that look like adjectives but aren't ----
   '大きな': ['Adjective', 'Adnominal'],

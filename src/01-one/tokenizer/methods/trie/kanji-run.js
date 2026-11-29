@@ -1,8 +1,10 @@
 import { isKanji, isHiragana, isLowSurrogate, charAt } from '../lib.js'
 import { canBeOkurigana } from '../okurigana.js'
-import verbRule from './verb-rule.js'
+import verbRule, { suruForm } from './verb-rule.js'
+import { roots } from '../../../lexicon/lexicon.js'
 import deconjugate from '../../../conjugate/deconjugate.js'
 import { isNumeral } from '../../../numbers/kanji-number.js'
+import { isSecondVerb } from '../../../conjugate/compound.js'
 
 // a run of kanji is one word, unless we can account for every part of it.
 //
@@ -36,8 +38,19 @@ const placeTags = new Set(['City', 'Country'])
 const negators = new Set('不無未非')
 // 東京 + 都, 大阪 + 府, 京都 + 市, 中国 + 人 - what a place-name can end in
 const placeSuffix = new Set('都府県市区町村駅港人語製産内')
+// what a time-word can end in - 来年|度, 今週|末, 午前|中
+const timeSuffix = new Set('度末中間分頃後前内来初旬半号付版代目')
 const pronoun = new Set(['Pronoun'])
+const adverb = new Set(['Adverb'])
+const lastName = new Set(['LastName'])
+// 山田 + 家, 田中 + 屋 - what a family-name can end in, that isn't a given-name
+const nameSuffix = new Set('家屋氏君様邸宅組派側')
 const honorific = new Set(['Honorific'])
+const verbStem = new Set(['VerbStem'])
+// what a word can end in - 温暖|化, 感染|者, 可能|性
+const wordSuffix = new Set('化者数的性用式型力率権界法費料員局省庁所館場党制感観論額量品機器線系層別版客店長賞')
+// ..and begin with - 元|首相, 副|社長, 再|検討
+const wordPrefix = new Set('元前副各全新再総現故両')
 
 // 京 is 10^16, but it never begins a number - 京都 is a city
 const startsNumber = (c) => isNumeral(c) && c !== '京'
@@ -89,7 +102,8 @@ const findTails = function (txt, start, end, lexicon, maxLen) {
 
 // split txt[start, end) into known pieces, using as few as possible.
 // returns null if some part of it can't be accounted for.
-const cover = function (txt, start, end, lexicon, first = 'start') {
+const cover = function (txt, start, end, lexicon, opts = {}) {
+  const { first = 'start', plain = false } = opts
   const memo = {}
   const walk = function (p, prev) {
     if (p === end) {
@@ -109,6 +123,10 @@ const cover = function (txt, start, end, lexicon, first = 'start') {
     // known words, of two or more kanji
     for (let j = end; j >= p + 2; j -= 1) {
       const str = txt.slice(p, j)
+      // 三|時|十|分 - after an hour, 十分 is ten minutes, and not 'enough'
+      if (prev === 'counter' && txt[p - 1] === '時' && startsNumber(str[0]) && str.endsWith('分')) {
+        continue
+      }
       if (isWord(lexicon, str)) {
         if (prev === 'number') {
           // 1|時間|半
@@ -117,7 +135,25 @@ const cover = function (txt, start, end, lexicon, first = 'start') {
           consider(str + txt[j], 'word')
           consider(str, 'word')
         } else {
-          consider(str, hasTag(lexicon, str, timeTags) ? 'time' : 'word')
+          // (an adverb is no part of a compound either - 一番|背)
+          const isTime = hasTag(lexicon, str, timeTags) || hasTag(lexicon, str, adverb)
+          consider(str, isTime ? 'time' : 'word')
+          // 温暖化, 感染者数 - a suffix or two on the end of it
+          if (!plain && !isTime && j < end && wordSuffix.has(txt[j])) {
+            consider(str + txt[j], 'word')
+            if (j + 1 < end && wordSuffix.has(txt[j + 1])) {
+              consider(str + txt[j] + txt[j + 1], 'word')
+            }
+          }
+        }
+      }
+    }
+    // 元首相, 副社長 - a prefix on the front of a word
+    if (!plain && wordPrefix.has(txt[p]) && prev !== 'number') {
+      for (let j = end; j >= p + 3; j -= 1) {
+        const str = txt.slice(p + 1, j)
+        if (isWord(lexicon, str) && !hasTag(lexicon, str, timeTags)) {
+          consider(txt[p] + str, 'word')
         }
       }
     }
@@ -147,8 +183,8 @@ const cover = function (txt, start, end, lexicon, first = 'start') {
         consider(c, prev === 'number' ? 'counter' : 'single')
       } else if (prev === 'time' || hasTag(lexicon, c, pronoun)) {
         consider(c, 'single')
-      } else if (p + 1 < end && startsNumber(next)) {
-        // 第|三|回
+      } else if (p + 1 < end && (startsNumber(next) || (next === '何' && c === '今'))) {
+        // 第|三|回,  今|何|時
         consider(c, 'single')
       } else if (p === end - 1 && prev === 'word' && hasTag(lexicon, c, honorific)) {
         consider(c, 'single')
@@ -170,7 +206,7 @@ const splitBody = function (txt, start, end, lexicon) {
   if (end - start === 1) {
     return [txt[start]]
   }
-  const found = cover(txt, start, end, lexicon, first)
+  const found = cover(txt, start, end, lexicon, { first })
   if (found !== null) {
     return found
   }
@@ -191,6 +227,60 @@ const splitBody = function (txt, start, end, lexicon) {
         return [txt.slice(start, j), txt[j]].concat(splitBody(txt, j + 1, end, lexicon))
       }
       return [txt.slice(start, j)].concat(rest || [txt.slice(j, end)])
+    }
+  }
+  // 毎日|外泊 - a time-word in front of a compound we don't know is its own word
+  for (let j = end - 2; j >= start + 2; j -= 1) {
+    const str = txt.slice(start, j)
+    if (!isWord(lexicon, str) || !hasTag(lexicon, str, timeTags)) {
+      continue
+    }
+    if (!timeSuffix.has(txt[j])) {
+      return [str].concat(splitBody(txt, j, end, lexicon))
+    }
+    // 来年度 and 今週末 are words of their own - so the suffix goes with the
+    // time-word, when that still leaves a whole word after it - 来年度|外泊
+    if (end - (j + 1) >= 2) {
+      return [str + txt[j]].concat(splitBody(txt, j + 1, end, lexicon))
+    }
+  }
+  // 田中|太郎 - a family-name, and the given-name after it, are two words.
+  // a given-name is two or three kanji, and may have a title behind it - 安倍|晋三|首相
+  for (let j = Math.min(end - 1, start + 3); j >= start + 2; j -= 1) {
+    const str = txt.slice(start, j)
+    if (!isWord(lexicon, str) || !hasTag(lexicon, str, lastName)) {
+      continue
+    }
+    const rest = end - j
+    // 佐藤|健 - a one-kanji name, but only one that isn't a word, or a suffix - 山田|家, 石川|県
+    if (rest === 1 && (isWord(lexicon, txt[j]) || placeSuffix.has(txt[j]) || nameSuffix.has(txt[j]))) {
+      continue
+    }
+    if (rest <= 3 && !placeSuffix.has(txt[end - 1])) {
+      return [str, txt.slice(j, end)]
+    }
+    for (let given = 2; given <= 3 && j + given < end; given += 1) {
+      const title = cover(txt, j + given, end, lexicon)
+      if (title !== null) {
+        return [str, txt.slice(j, j + given)].concat(title)
+      }
+    }
+  }
+  // 国際|宇宙|基地 - one word of two kanji that we don't know, when plain words that we do know are all the rest.
+  // (大学院生 is not 大学|院生 - the kanji on either side of the cut may not make a longer word that we know)
+  if (end - start >= 4) {
+    for (let g = start; g + 2 <= end; g += 1) {
+      const before = g === start ? [] : cover(txt, start, g, lexicon, { first, plain: true })
+      const after = g + 2 === end ? [] : cover(txt, g + 2, end, lexicon, { plain: true })
+      if (before === null || after === null || before.length + after.length === 0) {
+        continue
+      }
+      const last = before[before.length - 1]
+      const joinsBack = last !== undefined && isWord(lexicon, last + txt[g])
+      const joinsOn = after.length > 0 && isWord(lexicon, txt[g + 1] + after[0])
+      if (!joinsBack && !joinsOn) {
+        return before.concat(txt.slice(g, g + 2), after)
+      }
     }
   }
   // an unknown compound stays whole
@@ -226,10 +316,26 @@ const isUnknownStem = function (txt, end, lexicon) {
  * returns null when there's no run here (fewer than two kanji), or the
  * pieces and where they end - which may be past the run, in the kana.
  */
+// 十分 is 'enough' - but it's also ten minutes, when something takes that long
+const takesTime = /^(?:も|は)?(?:かか|ほど|ぐらい|くらい|待|遅れ|休)/
+const isMinutes = function (txt, i, end) {
+  return txt[end - 1] === '分' && isNumeral(txt[end - 2]) && (txt[i - 1] === '時' || takesTime.test(txt.slice(end, end + 5)))
+}
+
 const kanjiRun = function (txt, i, lexicon, maxLen) {
   const end = runEnd(txt, i)
   if (end - i < 2) {
     return null
+  }
+  // 歩いて|十|分|かかります
+  if (startsNumber(txt[i]) && isMinutes(txt, i, end)) {
+    let j = i
+    while (j < end - 1 && isNumeral(txt[j])) {
+      j += 1
+    }
+    if (j === end - 1) {
+      return { pieces: [txt.slice(i, j), '分'], end }
+    }
   }
   const tails = findTails(txt, i, end, lexicon, maxLen)
   let tail = tails[0]
@@ -246,6 +352,17 @@ const kanjiRun = function (txt, i, lexicon, maxLen) {
     tail = tails.find(o => edges.has(o.at))
   }
   if (tail === undefined) {
+    // 外泊 + します - a compound we don't know, and its する, are one verb
+    // (再検討 + する - a word we only know by its prefix or suffix is one too)
+    const suru = suruForm(txt, end, lexicon, roots)
+    if (suru !== null) {
+      const pieces = splitBody(txt, i, end, lexicon)
+      const last = pieces[pieces.length - 1]
+      if (last.length >= 2 && !isWord(lexicon, last)) {
+        pieces[pieces.length - 1] = last + suru
+        return { pieces, end: end + suru.length }
+      }
+    }
     // leave an unknown verb's stem on its own, to collect its okurigana later
     if (whole === null && isUnknownStem(txt, end, lexicon)) {
       return { pieces: splitBody(txt, i, end - 1, lexicon).concat(txt[end - 1]), end }
@@ -255,6 +372,10 @@ const kanjiRun = function (txt, i, lexicon, maxLen) {
   // 不適切に - 不 turns the word after it around, and can't be left on its own
   if (tail.at === i + 1 && negators.has(txt[i])) {
     return { pieces: [txt.slice(i, end)], end }
+  }
+  // 見 + 直す, 着 + 替える - a one-kanji stem, and a second verb, are one verb
+  if (tail.at === i + 1 && hasTag(lexicon, txt[i], verbStem) && isSecondVerb(roots[tail.word] || tail.word)) {
+    return { pieces: [txt[i] + tail.word], end: tail.at + tail.word.length }
   }
   const pieces = splitBody(txt, i, tail.at, lexicon)
   pieces.push(tail.word)

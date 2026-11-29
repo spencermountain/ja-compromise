@@ -10,7 +10,7 @@ const here = '[hmm/gold] '
 // these floors sit just under today's score, so a change that makes things
 // worse fails here.  raise them when the score goes up - never lower them
 // to get a change through.
-const floors = { precision: 0.99, recall: 0.975, exact: 0.94 }
+const floors = { precision: 0.995, recall: 0.99, exact: 0.98 }
 
 test('segmentation gold-standard:', function (t) {
   const res = score(nlp, gold)

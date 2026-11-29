@@ -15,12 +15,12 @@
 // kanji compounds are not weighed here.  ./kanji-run.js decides those.
 
 import kanjiRun from './kanji-run.js'
-import verbRule from './verb-rule.js'
+import verbRule, { endsInHelper, suruForm } from './verb-rule.js'
 import deconjugate from '../../../conjugate/deconjugate.js'
 import { canBeOkurigana } from '../okurigana.js'
 import { roots } from '../../../lexicon/lexicon.js'
 import { isSecondVerb } from '../../../conjugate/compound.js'
-import { isHiragana, isKatakana, isKanji, isAscii, isEmoji, isEmojiJoiner, charAt } from '../lib.js'
+import { isHiragana, isKatakana, isKanji, isAscii, isEmoji, isEmojiJoiner, isPunctuation, charAt } from '../lib.js'
 
 const hasWord = Object.prototype.hasOwnProperty
 
@@ -44,6 +44,9 @@ const MISPLACED = 1.5 // a particle that can't follow the one before it
 const OPENER = 1 // a particle beginning the text
 const AFTER_FINAL = 0.5 // something following ね or よ
 const INTERJECTION = 1 // はい or うん in the middle of things - きょう|は|いい, not きょう|はい|い..
+const SURU = 0.9 // する, on the end of a loanword - コピーします is one verb
+const TIE = 0.1 // enough to lose a tie - からだ|が, not から|だ|が
+const POLITE = 1.9 // an unknown kana verb, by its polite ending - を|ひろいます
 
 const MAX_KANA = UNKNOWN.length - 1 // beyond this, unknown kana really is several words
 const MAX_OKURI = 6
@@ -121,6 +124,54 @@ const findPattern = function (txt, i) {
   return null
 }
 
+// だから, だけど and ですが begin a sentence as one word.  after a noun or an
+// adjective, they are the copula and a particle - 学生|だ|から, 静か|な|ので
+const copulaParticle = {
+  だから: ['だ', 'から'],
+  だが: ['だ', 'が'],
+  だけど: ['だ', 'けど'],
+  だけれど: ['だ', 'けれど'],
+  だけれども: ['だ', 'けれども'],
+  ですが: ['です', 'が'],
+  ですから: ['です', 'から'],
+  ですけど: ['です', 'けど'],
+  ですけれど: ['です', 'けれど'],
+  ですけれども: ['です', 'けれども'],
+  ですので: ['です', 'ので'],
+  なので: ['な', 'ので'],
+  なのに: ['な', 'のに'],
+  // 公園|で|は - but では、始めましょう is one word
+  では: ['で', 'は'],
+}
+// 新しい|の|に|替える - 'for a new one'.  の is the thing, and に is where the change goes.
+// (before any other verb, のに is 'even though' - 眠い|のに|働く)
+const changesTo = /^(?:替え|変え|換え|代え|取り替え|買い替え|着替え|乗り換え|交換|決め|し(?:ます|ました|ましょう|よう|たい|てください)|する)/
+
+// お and ご are interjections, but in front of a kanji they're a prefix - お|元気 is お元気
+const honorific = new Set(['お', 'ご'])
+
+// コピー + します - a loanword and its する are one verb.
+// returns the whole verb beginning at i, and what its loanword costs
+const loanVerb = function (txt, i, lexicon) {
+  if (!isKatakana(txt[i]) || isKatakana(txt[i - 1] || '') || txt[i - 1] === 'ー') {
+    return null
+  }
+  let end = i + 1
+  while (end < txt.length && (isKatakana(txt[end]) || txt[end] === 'ー')) {
+    end += 1
+  }
+  if (end - i < 2) {
+    return null
+  }
+  const suru = suruForm(txt, end, lexicon, roots)
+  if (suru === null) {
+    return null
+  }
+  const noun = txt.slice(i, end)
+  const cost = hasWord.call(lexicon, noun) ? WORD : STRAY * noun.length
+  return { str: noun + suru, cost: cost + SURU }
+}
+
 // the verb beginning at i, if it's one that finishes off another verb's stem
 const secondVerb = function (txt, i, lexicon, maxLen) {
   const max = Math.min(maxLen, txt.length - i)
@@ -128,6 +179,88 @@ const secondVerb = function (txt, i, lexicon, maxLen) {
     const str = txt.substr(i, len)
     if (hasWord.call(lexicon, str) && !cantFollow.has(txt[i + len]) && isSecondVerb(roots[str] || str)) {
       return str
+    }
+  }
+  return null
+}
+
+// the form of やすい or にくい that begins at i - やすくて, にくかった
+const easyHard = function (txt, i, lexicon) {
+  const start = txt.substr(i, 2)
+  if (start !== 'やす' && start !== 'にく') {
+    return null
+  }
+  for (let len = Math.min(8, txt.length - i); len > 2; len -= 1) {
+    const str = txt.substr(i, len)
+    const root = roots[str] || str
+    if (hasWord.call(lexicon, str) && (root === 'やすい' || root === 'にくい') && !cantFollow.has(txt[i + len])) {
+      return str
+    }
+  }
+  return null
+}
+
+// うんてん + する - a kana word we don't know, and its する, are one verb too.
+// (an adverb isn't a する-noun - おとなしく|して)
+const notSuruNoun = new Set('くにとをはがもでへっ')
+const kanaSuru = function (txt, i, lexicon) {
+  if (!isHiragana(txt[i]) || cantStart.has(txt[i]) || isHiragana(txt[i - 1] || '')) {
+    return []
+  }
+  const found = []
+  for (let len = 3; len <= MAX_KANA && i + len < txt.length; len += 1) {
+    const last = txt[i + len - 1]
+    if (!isHiragana(last) || last === 'を') {
+      break
+    }
+    const noun = txt.substr(i, len)
+    if (notSuruNoun.has(last) || hasWord.call(lexicon, noun)) {
+      continue
+    }
+    const suru = suruForm(txt, i + len, lexicon, roots)
+    if (suru !== null && !hasWord.call(lexicon, noun + suru)) {
+      found.push({ str: noun + suru, cost: UNKNOWN[len] + SURU })
+    }
+  }
+  return found
+}
+
+// ひろいます - a kana verb we don't know still shows itself by a polite ending.
+// only straight after a case-particle, where a verb's stem is most likely to begin
+const politeEnd = /^(?:ませんでした|ましょう|ません|ました|ます)/
+const beforeVerb = new Set('をにがではもへ')
+// the kana a verb's stem ends in - 書き, 食べ
+const stemEnd = new Set('いきしちにひみりぎじびえけせてねへめれげぜでべ')
+// …and a stem doesn't begin with something that reads as a particle
+const notStemStart = new Set('はもがをにでのとへ')
+const politeVerb = function (txt, i, lexicon) {
+  if (!beforeVerb.has(txt[i - 1]) || !isHiragana(txt[i]) || cantStart.has(txt[i]) || notStemStart.has(txt[i])) {
+    return null
+  }
+  for (let len = 4; len >= 2; len -= 1) {
+    const stem = txt.substr(i, len)
+    if (stem.length < len || ![...stem].every(c => isHiragana(c) && c !== 'を') || !stemEnd.has(stem[len - 1])) {
+      continue
+    }
+    const m = txt.slice(i + len).match(politeEnd)
+    // a verb we know is no guess, and a て-form's helper is its own term - ねて|います
+    if (m === null || /[てで]い$/.test(stem) || hasWord.call(lexicon, stem + m[0]) || cantFollow.has(txt[i + len + m[0].length])) {
+      continue
+    }
+    // み|に|いきます - a particle inside it, with a verb we know after it, is no stem
+    const whole = stem + m[0]
+    let inside = false
+    for (let k = 1; k < len; k += 1) {
+      if (beforeVerb.has(whole[k - 1]) && hasWord.call(lexicon, whole.slice(k))) {
+        inside = true
+      }
+      // して|くれました, まだ|ありません - and nor are two words we know
+      if (k > 1 && hasWord.call(lexicon, whole.slice(0, k)) && hasWord.call(lexicon, whole.slice(k))) {
+        inside = true
+      }
+    }
+    if (!inside) {
+      return whole
     }
   }
   return null
@@ -175,6 +308,21 @@ const getEdges = function (txt, i, lexicon, maxLen) {
     return [{ end, pieces: [txt.slice(i, end)], cost: WORD, kind: 'other' }]
   }
   const max = Math.min(maxLen, txt.length - i)
+  const loan = loanVerb(txt, i, lexicon)
+  if (loan !== null && !hasWord.call(lexicon, loan.str)) {
+    edges.push({ end: i + loan.str.length, pieces: [loan.str], cost: loan.cost, kind: 'other' })
+  }
+  kanaSuru(txt, i, lexicon).forEach(o => {
+    edges.push({ end: i + o.str.length, pieces: [o.str], cost: o.cost, kind: 'other' })
+  })
+  const polite = politeVerb(txt, i, lexicon)
+  if (polite !== null) {
+    edges.push({ end: i + polite.length, pieces: [polite], cost: POLITE, kind: 'other' })
+  }
+  // か|どう|か - 'whether or not' is three words, and the か in it isn't closing anything
+  if (txt.startsWith('かどうか', i) && i > 0) {
+    edges.push({ end: i + 4, pieces: ['か', 'どう', 'か'], cost: WORD * 3, kind: 'final' })
+  }
   // known words
   for (let len = max; len > 1; len -= 1) {
     const str = txt.substr(i, len)
@@ -182,9 +330,30 @@ const getEdges = function (txt, i, lexicon, maxLen) {
       const tags = tagsOf(lexicon, str)
       const isExpression = tags.includes('Expression')
       const cost = tags.includes('Gerund') ? GERUND : WORD
+      // 学生|だ|から - mid-clause, these are two words
+      const before = txt[i - 1]
+      const midClause = before !== undefined && !isPunctuation(before)
+      if (midClause && hasWord.call(copulaParticle, str)) {
+        // (a little dearer than a plain word, so からだ|が beats から|だ|が)
+        edges.push({ end: i + len, pieces: copulaParticle[str], cost: cost + TIE, kind: 'other' })
+        continue
+      }
+      if (str === 'のに' && midClause && changesTo.test(txt.slice(i + 2))) {
+        edges.push({ end: i + len, pieces: ['の', 'に'], cost, kind: 'other' })
+        continue
+      }
       edges.push({ end: i + len, pieces: [str], cost, kind: getKind(lexicon, str), isExpression })
       // 走り + 出した - a verb's stem, and a second verb, are one verb
       if (tags.includes('VerbStem')) {
+        // 読み + 方 - 'the way of reading' is one noun
+        if (txt[i + len] === '方' && !isKanji(txt[i + len + 1] || '') && !hasWord.call(lexicon, str + '方')) {
+          edges.push({ end: i + len + 1, pieces: [str + '方'], cost: WORD, kind: 'other' })
+        }
+        // 歩き + やすい - 'easy to walk in' is one adjective, and so is 読み + にくい
+        const easy = easyHard(txt, i + len, lexicon)
+        if (easy !== null) {
+          edges.push({ end: i + len + easy.length, pieces: [str + easy], cost: WORD, kind: 'other' })
+        }
         const second = secondVerb(txt, i + len, lexicon, maxLen)
         if (second !== null) {
           edges.push({ end: i + len + second.length, pieces: [str + second], cost: WORD, kind: 'other' })
@@ -213,7 +382,16 @@ const getEdges = function (txt, i, lexicon, maxLen) {
   if (c === 'な' && i + 1 < txt.length) {
     kind = 'other'
   }
-  edges.push({ end: i + c.length, pieces: [c], cost, kind, single })
+  // お|元気, ご|家族 - the honorific prefix is no interjection
+  const isPrefix = honorific.has(c) && isKanji(txt[i + 1] || '')
+  // 見 + 直す - a one-kanji stem, and a second verb, are one verb too
+  if (known && isKanji(c) && tagsOf(lexicon, c).includes('VerbStem')) {
+    const second = secondVerb(txt, i + c.length, lexicon, maxLen)
+    if (second !== null && !hasWord.call(lexicon, c + second)) {
+      edges.push({ end: i + c.length + second.length, pieces: [c + second], cost: WORD, kind: 'other' })
+    }
+  }
+  edges.push({ end: i + c.length, pieces: [c], cost: isPrefix ? WORD : cost, kind, single, isPrefix })
   // a stretch of kana that isn't in the lexicon - a name, or a word we're missing
   // (バズ|って - a loanword can take a verb-ending, which begins with っ)
   const afterLoan = c === 'っ' && i > 0 && !isHiragana(txt[i - 1])
@@ -245,7 +423,7 @@ const getEdges = function (txt, i, lexicon, maxLen) {
     }
     for (let j = stop; j >= i + c.length + 2; j -= 1) {
       const str = txt.slice(i, j)
-      if (hasWord.call(lexicon, str) || cantFollow.has(txt[j])) {
+      if (hasWord.call(lexicon, str) || cantFollow.has(txt[j]) || endsInHelper(str)) {
         continue
       }
       if (canBeOkurigana(txt.slice(i + c.length, j)) && deconjugate(str)) {
@@ -288,7 +466,8 @@ const fit = function (prev, edge, txt, i) {
   if (edge.isExpression === true && prev !== 'start') {
     return INTERJECTION
   }
-  if (prev === 'final' && edge.kind === 'other') {
+  // (そうだ|ね。 - the punctuation that closes a sentence is no surprise after ね)
+  if (prev === 'final' && edge.kind === 'other' && !isPunctuation(c)) {
     return AFTER_FINAL
   }
   return 0

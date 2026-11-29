@@ -64,7 +64,6 @@ export default {
   'さ': 'SentenceParticle',
   'かな': 'SentenceParticle',
   'かしら': 'SentenceParticle',
-  'よね': 'SentenceParticle',
   'のか': 'SentenceParticle',
   'ものか': 'SentenceParticle',
   'ねえ': 'SentenceParticle',

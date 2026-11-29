@@ -51,7 +51,8 @@ const joinUp = function (arr, lexicon = ownLexicon) {
       continue
     }
     // お + 金,  ご + 飯
-    if (prefixes.has(c) && arr[i + 1] && isKanji(arr[i + 1][0]) && !lexicon[c]) {
+    // (お is an interjection too - but not when a kanji comes straight after it)
+    if (prefixes.has(c) && arr[i + 1] && isKanji(arr[i + 1][0])) {
       out.push(c + arr[i + 1])
       i += 1
       continue
@@ -74,6 +75,11 @@ const joinUp = function (arr, lexicon = ownLexicon) {
         }
         run += next
         i += 1
+      }
+      // マリ + ア - katakana we don't know, right after a loanword, is the rest of that word
+      if (type === 'katakana' && last && allKatakana(last)) {
+        out[out.length - 1] = last + run
+        continue
       }
       out.push(run)
       continue

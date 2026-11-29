@@ -14,6 +14,8 @@
 //  3. a て-form and the helper verb after it are two terms - 読んで|いる,
 //     書いて|あります, 食べて|ください.
 //  4. the copula is its own term - 学生|です, 学生|じゃない, 先生|ではありません.
+//     and so is a particle after it - 学生|だ|から, 静か|な|ので, 九十|歳|です|が.
+//     (beginning a sentence, だから, だけど, でも and なので are one word.)
 //  5. a する-noun and its する are one verb - 勉強します, 検索する.
 //     a verb made of two verbs is one verb too - 走り出した, 食べすぎた.
 //  6. a number and its counter are two terms - 3|人, 2024|年.  the number

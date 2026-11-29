@@ -73,7 +73,7 @@ test('the ending has to be one the verb takes:', function (t) {
   t.notEqual((nlp.deconjugate('書いで') || {}).root, '書く', here + 'voiced after く')
   t.equal(nlp.deconjugate('泳いで').root, '泳ぐ', here + 'voiced after ぐ')
   t.equal(nlp.deconjugate('書いて').root, '書く', here + 'unvoiced after く')
-  t.deepEqual(terms('くるまをうんてんする'), ['くるま', 'を', 'うんてん', 'する'], here + 'not 産んて')
+  t.deepEqual(terms('くるまをうんてんする'), ['くるま', 'を', 'うんてんする'], here + 'not 産んて')
   t.end()
 })
 

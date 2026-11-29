@@ -126,10 +126,12 @@ test('an unknown verb is walked back by its endings:', function (t) {
   // none of these are in the lexicon - the deconjugator works from the okurigana
   const arr = [
     ['囁いた', '囁く'], ['頷きます', '頷く'], ['呟きました', '呟く'], ['躓いた', '躓く'],
-    ['捗らない', '捗る'], ['佇んでいた', '佇む'], ['弄っている', '弄る'], ['貪った', '貪る'],
+    ['捗らない', '捗る'], ['貪った', '貪る'],
+    // a て-form and its helper are two terms, and the て-form has the root
+    ['佇んでいた', '佇む', '佇んで'], ['弄っている', '弄る', '弄って'],
   ]
-  arr.forEach(([str, want]) => {
-    t.equal(rootOf(str, str), want, here + str + ' → ' + want)
+  arr.forEach(([str, want, term]) => {
+    t.equal(rootOf(str, term || str), want, here + str + ' → ' + want)
     t.equal(nlp(str).compute('root').has('{' + want + '}'), true, here + '{' + want + '}')
   })
   t.equal(rootOf('彼は静かに頷きました', '頷きました'), '頷く', here + 'inside a sentence')

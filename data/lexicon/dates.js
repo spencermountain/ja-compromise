@@ -64,6 +64,21 @@ export default {
   '毎週': 'Date',
   '毎月': 'Date',
   '毎年': 'Date',
+  // …and in kana
+  'まいにち': 'Date',
+  'まいあさ': 'Date',
+  'まいばん': 'Date',
+  'まいしゅう': 'Date',
+  'らいしゅう': 'Date',
+  'せんしゅう': 'Date',
+  'こんしゅう': 'Date',
+  'らいねん': 'Date',
+  'きょねん': 'Date',
+  'らいげつ': 'Date',
+  'せんげつ': 'Date',
+  'こんげつ': 'Date',
+  'けさ': 'Date',
+  'こんばん': 'Date',
 
   // 季節 - seasons
   '春': 'Season',
