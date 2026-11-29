@@ -53,15 +53,15 @@
   // wrappers for loops in javascript arrays
 
   // call the callback with a one-match view
-  const wrap$2 = (view, cb) => (ptr, i) => cb(view.update([ptr]), i);
+  const wrap$3 = (view, cb) => (ptr, i) => cb(view.update([ptr]), i);
 
   const forEach = function (cb) {
-    this.fullPointer.forEach(wrap$2(this, cb));
+    this.fullPointer.forEach(wrap$3(this, cb));
     return this
   };
 
   const map = function (cb, empty) {
-    const run = wrap$2(this, cb);
+    const run = wrap$3(this, cb);
     const res = this.fullPointer.map((ptr, i) => {
       const out = run(ptr, i);
       // if we returned nothing, return a view
@@ -94,11 +94,11 @@
   };
 
   const filter = function (cb) {
-    return this.update(this.fullPointer.filter(wrap$2(this, cb)))
+    return this.update(this.fullPointer.filter(wrap$3(this, cb)))
   };
 
   const find$1 = function (cb) {
-    const found = this.fullPointer.find(wrap$2(this, cb));
+    const found = this.fullPointer.find(wrap$3(this, cb));
     if (found === undefined) {
       return this.update([])
     }
@@ -106,7 +106,7 @@
   };
 
   const some$1 = function (cb) {
-    return this.fullPointer.some(wrap$2(this, cb))
+    return this.fullPointer.some(wrap$3(this, cb))
   };
 
   const random = function (n = 1) {
@@ -414,7 +414,7 @@
   // subclasses set their own name on their prototype
   View.prototype.viewType = 'View';
 
-  var version$1 = '14.20.0';
+  var version$1 = '14.21.0';
 
   const isObject$1 = function (item) {
     return item && typeof item === 'object' && !Array.isArray(item)
@@ -543,6 +543,8 @@
   const blue = color(34);
   const cyan = color(36);
   const yellow = color(33);
+  // used by name, from the tagset colors
+  const magenta = color(35);
   const dim = color(2);
   const i$1 = color(3);
   const b = color(1);
@@ -558,6 +560,7 @@
     green: green,
     grey: grey,
     i: i$1,
+    magenta: magenta,
     red: red,
     ul: ul,
     yellow: yellow
@@ -567,7 +570,7 @@
   const debug$3 = { tags: Boolean(env.DEBUG_TAGS) };
 
   // Capture only the requested terms, and only while tracing.
-  const before$1 = term => {
+  const before = term => {
     if (debug$3.tags && (!debug$3.word || debug$3.word === (term.normal || term.text || term.implicit || '').toLowerCase())) {
       return [...term.tags]
     }
@@ -604,7 +607,7 @@
     print(added, '+', green);
   };
 
-  debug$3.before = before$1;
+  debug$3.before = before;
   debug$3.log = log;
 
   // Install only while verbose matching is enabled; restore the original hot path.
@@ -980,6 +983,70 @@
   const toTitleCase = str => str.replace(/^\p{Ll}/u, x => x.toUpperCase());
   const toLowerCase = str => str.replace(/^\p{Lu}/u, x => x.toLowerCase());
 
+  // give a new word the case of the one it replaced: 'Danes' -> 'Dane', 'DANES' -> 'DANE'
+  const matchCase = (original, str) => {
+    if (original.length > 1 && original === original.toUpperCase() && original !== original.toLowerCase()) {
+      return str.toUpperCase()
+    }
+    return /^\p{Lu}/u.test(original) ? toTitleCase(str) : str
+  };
+
+  // Heal the edges of a sentence, when its first or last words change.
+  // Shared by insert and remove, and by the noun and verb conversions.
+
+  // a capital of its own, not the sentence's - 'Spencer', 'NASA', 'I', or 'Plan B'
+  const ownsCapital = function (term) {
+    if (term.tags.has('ProperNoun') || term.tags.has('Acronym')) {
+      return true
+    }
+    return term.text.length === 1 || !isTitleCase(term.text)
+  };
+
+  // the first word of a sentence lends its capital to a new first word
+  const passCapital = function (from, to, drop) {
+    if (!/^\p{Lu}/u.test(from.text)) {
+      return
+    }
+    to.text = toTitleCase(to.text);
+    if (drop && !ownsCapital(from)) {
+      from.text = toLowerCase(from.text);
+    }
+  };
+
+  // quotes, brackets and newlines open a phrase, so they stay in front of it
+  const passOpening = function (from, to) {
+    to.pre = from.pre + to.pre;
+    from.pre = '';
+  };
+
+  // a bare hyphen joins two words - 'well-fed'
+  const isJoiner = post => /^[-–]$/.test(post);
+
+  // "dogs' bowls" - with no opening quote before it, an apostrophe belongs to its word
+  const isPossessive = function (terms, i) {
+    if (!/^['’]/.test(terms[i].post)) {
+      return false
+    }
+    return !terms.slice(0, i + 1).some(term => /['‘]/.test(term.pre))
+  };
+
+  // periods, commas, closing quotes and brackets end a phrase, so they stay behind it
+  const passClosing = function (terms, i, to) {
+    const from = terms[i];
+    // nothing to move, or it is part of the word
+    if (!from.post || isJoiner(from.post) || isPossessive(terms, i)) {
+      return false
+    }
+    let post = from.post;
+    // the new words may bring their own ending - 'loudly!'
+    if (/[.?!…]/.test(to.post)) {
+      post = post.replace(/^[.?!…]+/, '');
+    }
+    to.post = to.post.trimEnd() + post;
+    from.post = ' ';
+    return true
+  };
+
   // splice an array into an array
   const spliceArr = (parent, index, child) => {
     // tag them as dirty
@@ -991,7 +1058,7 @@
   };
 
   // add a space at end, if required
-  const endSpace = function (terms) {
+  const endSpace$1 = function (terms) {
     const hasSpace = / $/;
     const hasDash = /[-–—]/;
     const lastTerm = terms.at(-1);
@@ -1000,76 +1067,43 @@
     }
   };
 
-  // sentence-ending punctuation should move in append
-  const movePunct = (source, end, needle) => {
-    const juicy = /[-.?!,;:)–—'"]/g;
-    const wasLast = source[end - 1];
-    if (!wasLast) {
-      return
-    }
-    const post = wasLast.post;
-    if (juicy.test(post)) {
-      const punct = post.match(juicy).join(''); //not perfect
-      const last = needle.at(-1);
-      last.post = punct + last.post;
-      // remove it, from source
-      wasLast.post = wasLast.post.replace(juicy, '');
-    }
-  };
-
-
-  const moveTitleCase = function (home, start, needle) {
-    const from = home[start];
-    // should we bother?
-    if (start !== 0 || !isTitleCase(from.text)) {
-      return
-    }
-    // titlecase new first term
-    needle[0].text = toTitleCase(needle[0].text);
-    // should we un-titlecase the old word?
-    const old = home[start];
-    if (old.tags.has('ProperNoun') || old.tags.has('Acronym')) {
-      return
-    }
-    if (isTitleCase(old.text) && old.text.length > 1) {
-      old.text = toLowerCase(old.text);
-    }
-  };
-
   // put these words before the others
-  const cleanPrepend = function (home, ptr, needle, document) {
+  const cleanPrepend = function (home, ptr, needle, document, agree) {
     const [n, start, end] = ptr;
     // introduce spaces appropriately
     if (start === 0) {
       // at start - need space in insert
-      endSpace(needle);
+      endSpace$1(needle);
     } else if (end === document[n].length) {
       // at end - need space in home
-      endSpace(needle);
+      endSpace$1(needle);
     } else {
       // in middle - need space in home and insert
-      endSpace(needle);
-      endSpace([home[ptr[1]]]);
+      endSpace$1(needle);
+      endSpace$1([home[ptr[1]]]);
     }
-    moveTitleCase(home, start, needle);
-    // movePunct(home, end, needle)
+    if (agree) {
+      // '"dogs' -> '"the dogs'
+      passOpening(home[start], needle[0]);
+      // 'Dogs' -> 'The dogs'
+      if (start === 0) {
+        passCapital(home[start], needle[0], true);
+      }
+    }
     spliceArr(home, start, needle);
   };
 
-  const cleanAppend = function (home, ptr, needle, document) {
+  const cleanAppend = function (home, ptr, needle, document, agree) {
     const [n, , end] = ptr;
     const total = (document[n] || []).length;
-    if (end < total) {
-      // are we in the middle?
-      // add trailing space on self
-      movePunct(home, end, needle);
-      endSpace(needle);
-    } else if (total === end) {
-      // are we at the end?
-      // add a space to predecessor
-      endSpace(home);
-      // very end, move period
-      movePunct(home, end, needle);
+    // 'bark.' -> 'bark loudly.'
+    const moved = agree && home[end - 1] && passClosing(home, end - 1, needle.at(-1));
+    if (!moved && end < total) {
+      // in the middle - add trailing space on self
+      endSpace$1(needle);
+    } else if (!moved) {
+      // at the end - add a space to predecessor
+      endSpace$1(home);
       // is there another sentence after?
       if (document[n + 1]) {
         needle.at(-1).post += ' ';
@@ -1175,7 +1209,9 @@
     return []
   };
 
-  const insert = function (input, view, prepend) {
+  // {agree: false} skips moving any capitals or punctuation
+  const insert = function (input, view, prepend, opts = {}) {
+    const agree = opts.agree !== false;
     const { document, world } = view;
     view.uncache();
     // insert words at end of each doc
@@ -1194,10 +1230,10 @@
       terms = addIds$2(terms);
       if (prepend) {
         expandContraction(view.update([ptr]).firstTerm());
-        cleanPrepend(home, ptr, terms, document);
+        cleanPrepend(home, ptr, terms, document, agree);
       } else {
         expandContraction(view.update([ptr]).lastTerm());
-        cleanAppend(home, ptr, terms, document);
+        cleanAppend(home, ptr, terms, document, agree);
       }
       // harden the pointer
       if (document[n]?.[ptr[1]]) {
@@ -1217,11 +1253,11 @@
   };
 
   const fns$3 = {
-    insertAfter: function (input) {
-      return insert(input, this, false)
+    insertAfter: function (input, opts) {
+      return insert(input, this, false, opts)
     },
-    insertBefore: function (input) {
-      return insert(input, this, true)
+    insertBefore: function (input, opts) {
+      return insert(input, this, true, opts)
     },
   };
   fns$3.append = fns$3.insertAfter;
@@ -1267,6 +1303,7 @@
       pre: terms[0].pre,
       post: last.post,
       isTitleCase: isTitleCase(terms[0].text),
+      text: terms[0].text,
       isPossessive: last.tags.has('Possessive'),
       tags: terms.map(term => Array.from(term.tags)),
     }
@@ -1330,7 +1367,9 @@
     if (typeof input === 'string') {
       input = this.fromText(input).compute('id');
     }
-    main.insertAfter(input);
+    // {agree: false} swaps the words, and nothing else
+    const agree = keep.agree !== false;
+    main.insertAfter(input, { agree });
     // New terms follow each old match; stop at an existing term to separate nearby matches.
     if (replacements) {
       replacements.forEach(group => {
@@ -1347,10 +1386,15 @@
       more.contractions().expand();
     }
     // delete the original terms
-    main.delete(original); //science.
+    // (we restore the start of the phrase ourselves, below)
+    // the new words take the sentence's capital, unless {case: false}
+    // (we restore the punctuation ourselves, below)
+    main.delete(original, { agree, start: keep.case !== false, end: false }); //science.
 
     // main now points at only the new terms
-    main.docs.forEach((terms, i) => restoreOriginal(terms, originals[i], keep));
+    if (agree) {
+      main.docs.forEach((terms, i) => restoreOriginal(terms, originals[i], keep));
+    }
 
     // what should we return?
     const m = retag(main.toView(), ['index']);
@@ -1364,7 +1408,8 @@
     if (keep.case) {
       m.docs.forEach((terms, i) => {
         const transformCase = originals[i].isTitleCase ? toTitleCase : toLowerCase;
-        terms[0].text = transformCase(terms[0].text);
+        // 'DOGS' -> 'CATS'
+        terms[0].text = matchCase(originals[i].text, transformCase(terms[0].text));
       });
     }
     // Transfer plugin metadata after replacement text, punctuation, and case are finalized.
@@ -1377,7 +1422,7 @@
   };
 
   fns$2.replace = function (match, input, keep) {
-    if (match && !input) {
+    if (match && input === undefined) {
       return this.replaceWith(match, keep)
     }
     const m = this.match(match);
@@ -1412,22 +1457,68 @@
     const to = terms[last - len];
     if (to && from) {
       to.post += from.post; //this isn't perfect.
-      to.post = removeRunBefore(to.post, ' ', '.?!,;:');
+      to.post = removeRunBefore(to.post, ' ', '.?!,;:"”)]');
       // don't allow any silly punctuation outcomes like ',!'
       to.post = removeRunBefore(to.post, ',;:', '.?!');
     }
   };
 
+  const pairs$1 = { '(': ')', '[': ']', '"': '"', '“': '”', '‘': '’' };
+
+  // a quote or bracket that opens and closes on the removed words leaves with them - '(loudly)'
+  const dropPairs = function (terms, start, end) {
+    const first = terms[start];
+    const last = terms[end - 1];
+    Object.keys(pairs$1).forEach(open => {
+      if (first.pre.includes(open) && last.post.includes(pairs$1[open])) {
+        first.pre = first.pre.replace(open, '');
+        last.post = last.post.replace(pairs$1[open], '');
+      }
+    });
+  };
+
+  // the word before us becomes the end of the phrase - 'bark loudly, and' -> 'bark, and'
+  const repairEnd = function (terms, start, end) {
+    const prev = terms[start - 1];
+    const post = terms[end - 1].post;
+    // is there anything to keep, and room to keep it?
+    if (prev && /\S/.test(post) && !/\S/.test(prev.post)) {
+      prev.post = post;
+    }
+  };
+
+  // the words after us become the start of the phrase
+  const repairStart = function (terms, start, end) {
+    const next = terms[end];
+    if (!next) {
+      return
+    }
+    // '"the dogs' -> '"dogs'
+    passOpening(terms[start], next);
+    // 'The dogs' -> 'Dogs'
+    if (start === 0) {
+      passCapital(terms[start], next);
+    }
+  };
+
   // remove terms from document json
-  const pluckOut = function (document, nots) {
+  const pluckOut = function (document, nots, opts = {}) {
     nots.forEach(ptr => {
       const [n, start, end] = ptr;
       const len = end - start;
       if (!document[n]) {
         return // weird!
       }
-      if (end === document[n].length && end > 1) {
-        repairPunct(document[n], len);
+      if (opts.agree !== false) {
+        dropPairs(document[n], start, end);
+        if (end === document[n].length && end > 1) {
+          repairPunct(document[n], len);
+        } else if (opts.end !== false) {
+          repairEnd(document[n], start, end);
+        }
+        if (opts.start !== false) {
+          repairStart(document[n], start, end);
+        }
       }
       document[n].splice(start, len); // replaces len terms at index start
     });
@@ -1489,9 +1580,14 @@
   };
 
   const methods$k = {
-    /** */
-    remove: function (reg) {
+    // {agree: false} skips moving any capitals or punctuation
+    remove: function (reg, opts) {
       const { indexN } = this.methods.one.pointer;
+      // allow .remove({agree: false})
+      if (reg && Object.hasOwn(reg, 'agree')) {
+        opts = reg;
+        reg = undefined;
+      }
       this.uncache();
       // two modes:
       //  - a. remove self, from full parent
@@ -1511,7 +1607,7 @@
       const gonePtrs = indexN(nots);
       const emptied = getEmptied(gonePtrs, this.document);
       // remove them from the actual document)
-      const document = pluckOut(this.document, nots);
+      const document = pluckOut(this.document, nots, opts);
       // repair our pointers
       ptrs = fixPointers$1(ptrs, gonePtrs, emptied);
       // clean up our original inputs
@@ -1548,7 +1644,7 @@
   };
 
   // put these characters around each match
-  const wrap$1 = function (view, start, end) {
+  const wrap$2 = function (view, start, end) {
     view.docs.forEach(terms => {
       terms[0].pre = start + terms[0].pre;
       const last = terms.at(-1);
@@ -1617,12 +1713,12 @@
 
     /** add quotations around these matches */
     toQuotations: function (start, end) {
-      return wrap$1(this, start || '"', end || '"')
+      return wrap$2(this, start || '"', end || '"')
     },
 
     /** add brackets around these matches */
     toParentheses: function (start, end) {
-      return wrap$1(this, start || '(', end || ')')
+      return wrap$2(this, start || '(', end || ')')
     },
   };
 
@@ -1647,8 +1743,8 @@
   /** count the # of terms in each match - most first */
   const wordCount$1 = (a, b) => b.words - a.words;
 
-  /** count the # of terms in each match */
-  const sequential = (a, b) => b[0] - a[0] || (a[1] > b[1] ? 1 : -1);
+  /** document order - sentence, then start, then end of each match */
+  const sequential = (a, b) => a.pointer[0] - b.pointer[0] || a.pointer[1] - b.pointer[1] || a.pointer[2] - b.pointer[2];
 
   /** sort by # of duplicates in the document*/
   const byFreq = function (arr) {
@@ -2739,7 +2835,7 @@ er
     return view.update(results)
   };
 
-  function api$7 (View) {
+  function api$8 (View) {
 
     /** find all matches in this document */
     View.prototype.lookup = function (input, opts = {}) {
@@ -2796,7 +2892,7 @@ er
   lib$4.compile = lib$4.buildTrie;
 
   var lookup = {
-    api: api$7,
+    api: api$8,
     lib: lib$4
   };
 
@@ -3219,7 +3315,7 @@ er
   // bodies. Preserve the original grammar, including its greedy capture header.
   const prefix$1 = new Set('!~[^');
   const suffix$2 = new Set('?]+*$~{},0123456789');
-  const whitespace$2 = /\s/;
+  const whitespace$3 = /\s/;
 
   const splitGroups = str => {
     if (!str.includes('(') || !str.includes(')')) return [str]
@@ -3235,7 +3331,7 @@ er
       if (str[i] === ')') close = i;
       if (str[i] === '(' && close >= i + 3 && str[close - 1] !== '\\') {
         const end = afterSuffix[close + 1];
-        if (end === length || whitespace$2.test(str[end])) bodyEnd[i] = end;
+        if (end === length || whitespace$3.test(str[end])) bodyEnd[i] = end;
       }
       // The optional <...> header cannot cross another '<', and prefers the
       // rightmost '>' which is followed by a valid parenthesized block.
@@ -3273,7 +3369,7 @@ er
   const prefix = new Set('![^');
   const suffix$1 = new Set('?]+*$~');
   const newline = new Set('\n\r  '); // what '.' can't cross
-  const whitespace$1 = /\s/;
+  const whitespace$2 = /\s/;
 
   const splitRegs = str => {
     if (!str.includes('/')) {
@@ -3295,7 +3391,7 @@ er
       }
       if (str[i + 1] === '/' && str[i] !== '/' && str[i] !== '\\') {
         const end = afterSuffix[i + 2];
-        if (end === length || whitespace$1.test(str[end])) {
+        if (end === length || whitespace$2.test(str[end])) {
           close = end;
         }
       }
@@ -3310,7 +3406,7 @@ er
     let previous = 0;
     // -1 stands in for the '^' start
     for (let i = -1; i < length; i++) {
-      if (i === -1 || whitespace$1.test(str[i])) {
+      if (i === -1 || whitespace$2.test(str[i])) {
         let start = i + 1;
         while (prefix.has(str[start])) {
           start++;
@@ -5015,12 +5111,12 @@ er
 
   // Walk the trailing punctuation run once, rather than retrying at every offset.
   const endPunctuation = /[,:;)\]*.?~!\u0022\uFF02\u201D\u2019\u00BB\u203A\u2032\u2033\u2034\u301E\u00B4—-]/;
-  const trimEnd = str => {
+  const trimEnd$1 = str => {
     let end = str.length;
     while (end > 0 && endPunctuation.test(str[end - 1])) end--;
     return str.slice(0, end)
   };
-  const trimStart =
+  const trimStart$1 =
     /^[(['"*~\uFF02\u201C\u2018\u201F\u201B\u201E\u2E42\u201A\u00AB\u2039\u2035\u2036\u2037\u301D\u0060\u301F]+/;
 
   const punctToKill = /[,:;)('"\uFF02\u201D\u2019\u00BB\u203A\u2032\u2033\u2034\u301E\u00B4\]]/;
@@ -5037,7 +5133,7 @@ er
       let post = t.post || '';
       if (opts.punctuation === 'some') {
         pre = pre.replace(/[,،]/g, '');
-        pre = pre.replace(trimStart, '');
+        pre = pre.replace(trimStart$1, '');
         // replace a hyphen with a space
         if (isHyphen.test(post)) {
           post = ' ';
@@ -5059,11 +5155,11 @@ er
         post = post.replace(/\s+/, ' '); //replace post-whitespace with a space
       }
       if (!opts.keepPunct) {
-        pre = pre.replace(trimStart, '');
+        pre = pre.replace(trimStart$1, '');
         if (post === '-') {
           post = ' ';
         } else {
-          post = trimEnd(post);
+          post = trimEnd$1(post);
         }
       }
       // grab the correct word format
@@ -5106,12 +5202,12 @@ er
     if (opts.keepEndPunct === false) {
       // don't remove ':)' etc
       if (!docs[0][0].tags.has('Emoticon')) {
-        text = text.replace(trimStart, '');
+        text = text.replace(trimStart$1, '');
       }
       // remove ending periods
       const last = docs.at(-1);
       if (!last.at(-1).tags.has('Emoticon')) {
-        text = trimEnd(text);
+        text = trimEnd$1(text);
         // removing a spaced dash leaves its space behind
         if (!opts.keepSpace) {
           text = text.trimEnd();
@@ -5325,7 +5421,7 @@ er
     return starts
   };
 
-  const wrap = function (doc, obj) {
+  const wrap$1 = function (doc, obj) {
     // index ids to highlight
     const starts = findStarts(doc, obj);
     let text = '';
@@ -5466,7 +5562,7 @@ er
   const out = function (method) {
     // support custom outputs
     if (isObject(method)) {
-      return wrap(this, method)
+      return wrap$1(this, method)
     }
     if (Object.hasOwn(outputs, method)) {
       return outputs[method](this)
@@ -5481,7 +5577,7 @@ er
     out,
     /** */
     wrap: function (obj) {
-      return wrap(this, obj)
+      return wrap$1(this, obj)
     },
   };
 
@@ -5536,8 +5632,9 @@ er
         if (!Object.hasOwn(model.one.tagSet, tag)) {
           return tag
         }
-        const c = model.one.tagSet[tag].color || 'blue';
-        return cli$1[c](tag)
+        // an unknown color should not break the output
+        const paint = cli$1[model.one.tagSet[tag].color] || blue;
+        return paint(tag)
       });
     }
     return tags.join(', ')
@@ -5621,7 +5718,7 @@ er
   const dots = '…';
 
   // drop words from the outer edge until the side fits, leaving room for an ellipsis
-  const fit = (arr, max, fromStart) => {
+  const fit$1 = (arr, max, fromStart) => {
     let cut = false;
     const size = () => (fromStart ? arr.join('').trimStart() : arr.join('').trimEnd()).length + (cut ? 2 : 0);
     while (arr.length > 0 && size() > max) {
@@ -5649,9 +5746,9 @@ er
       }
     });
     const [before, match, after] = arrs;
-    const left = (fit(before, half, true) ? dots + ' ' : '') + before.join('').trimStart();
+    const left = (fit$1(before, half, true) ? dots + ' ' : '') + before.join('').trimStart();
     let mid = match.join('');
-    const cutR = fit(after, width - half - mid.length, false);
+    const cutR = fit$1(after, width - half - mid.length, false);
     const right = after.join('').trimEnd() + (cutR ? ' ' + dots : '');
     if (right === '') {
       mid = mid.trimEnd();
@@ -5677,9 +5774,86 @@ er
     highlight: showHighlight,
   };
 
+  const lastBrace = /\{(?=[^{]*$)/; // split on the last { only
+  const comment = /\}[ \t]*#(.*)$/s; // an optional '# comment' after the last {tags} block
+
+
+  // parse the spec output
+  const parseLine = function (line = '') {
+    let [text, tags] = line.split(lastBrace); // eslint-disable-line prefer-const
+    if (tags === undefined) {
+      const note = text.match(/\s#(.*)$/s)?.[1] || '';
+      // no {tags} block on this line
+      return { text: text.replace(/\s#.*$/s, '').trim(), tags: null, comment: note.trim() }
+    }
+    const note = (tags.match(comment)?.[1] || '').trim();
+    tags = tags.replace(comment, '}'); // drop the comment - only ever one, always last
+    tags = tags.split(',').map(tag => tag.trim());
+    const lastTag = tags[tags.length - 1];
+    tags[tags.length - 1] = lastTag.replace(/\}$/, '');
+    tags = tags.map(tag => tag.split('|').map(t => t.trim()));
+    if (tags.length === 1 && tags[0].length === 1 && tags[0][0] === '') {
+      tags = []; // empty '{}'; retain empty slots in nonempty lists
+    }
+    return { text: text.trim(), tags, comment: note }
+  };
+
+  // parse a whole spec into [{ line, text, tags, comment }], skipping blank and comment lines
+  const parseSpec = function (spec = '') {
+    const list = [];
+    spec.split('\n').forEach((str, i) => {
+      if (str.trim() && !/^\s*#/.test(str)) {
+        list.push({ line: i + 1, ...parseLine(str) });
+      }
+    });
+    return list
+  };
+
+  // make a match syntax looping through the arrays of tags
+  const toMatchString = function (tags, aliases) {
+    // Slots accept tags and '.', never match-syntax quantifiers or groups.
+    if (tags.some(slot => slot.some(tag => tag !== '.' && !/^!?#?[a-z][a-z0-9]*$/i.test(tag)))) {
+      return null
+    }
+    return tags.map(arr => {
+      arr = arr.map(str => {
+        if (str === '.') {
+          return '.'
+        }
+        const negative = str.startsWith('!');
+        const tag = str.replace(/^!?#?/, '');
+        const prefix = negative ? '!#' : '#';
+        return prefix + (aliases[tag] || tag)
+      });
+      if (arr.length > 1) {
+        return `(${arr.join(' && ')})`
+      }
+      return arr[0]
+    }).join(' ')
+  };
+
+  // Apply only positive constraints; negatives remain assertions.
+  const applyTags = (doc, slots, aliases) => {
+    const terms = doc.terms();
+    // Tokenization can supply structural tags; literal slots replace them.
+    doc.docs.flat().forEach(term => term.tags.clear());
+    slots?.forEach((slot, i) => {
+      const tags = slot.filter(tag => tag !== '.' && !tag.startsWith('!')).map(tag => {
+        tag = tag.replace(/^#/, '');
+        return aliases[tag] || tag
+      });
+      terms.eq(i).tag(tags, 'fromSpec');
+    });
+  };
+
   // Diagnostics describe the original parse, before the returned View is mutated.
-  const specFailures = (doc, slots, patterns, aliases) => {
+  const specFailures = (doc, slots, aliases) => {
     const terms = doc.docs.flat();
+    const patterns = slots.map(slot => toMatchString([slot], aliases));
+    const pattern = toMatchString(slots, aliases);
+    if (terms.length === slots.length && pattern !== null && doc.has(pattern)) {
+      return [] // valid
+    }
     const failures = [];
     if (terms.length !== slots.length) {
       failures.push({
@@ -5774,64 +5948,6 @@ er
     return `${green('✓')} ${green(dim(text))}${dim(block)}`
   };
 
-  const lastBrace = /\{(?=[^{]*$)/; // split on the last { only
-  const comment = /\}[ \t]*#.*$/s; // an optional '# comment' after the last {tags} block
-
-
-  // parse the spec output
-  const parseLine = function (line = '') {
-    let [text, tags] = line.split(lastBrace); // eslint-disable-line prefer-const
-    if (tags === undefined) {
-      return { text: text.replace(/\s#.*$/s, '').trimEnd(), tags: null } // no {tags} block on this line
-    }
-    tags = tags.replace(comment, '}'); // drop the comment - only ever one, always last
-    tags = tags.split(',').map(tag => tag.trim());
-    const lastTag = tags[tags.length - 1];
-    tags[tags.length - 1] = lastTag.replace(/\}$/, '');
-    tags = tags.map(tag => tag.split('|').map(t => t.trim()));
-    if (tags.length === 1 && tags[0].length === 1 && tags[0][0] === '') {
-      tags = []; // empty '{}'; retain empty slots in nonempty lists
-    }
-    return { text, tags }
-  };
-
-  // make a match syntax looping through the arrays of tags
-  const toMatchString = function (tags, aliases) {
-    // Slots accept tags and '.', never match-syntax quantifiers or groups.
-    if (tags.some(slot => slot.some(tag => tag !== '.' && !/^!?#?[a-z][a-z0-9]*$/i.test(tag)))) {
-      return null
-    }
-    return tags.map(arr => {
-      arr = arr.map(str => {
-        if (str === '.') {
-          return '.'
-        }
-        const negative = str.startsWith('!');
-        const tag = str.replace(/^!?#?/, '');
-        const prefix = negative ? '!#' : '#';
-        return prefix + (aliases[tag] || tag)
-      });
-      if (arr.length > 1) {
-        return `(${arr.join(' && ')})`
-      }
-      return arr[0]
-    }).join(' ')
-  };
-
-  // Apply only positive constraints; negatives remain assertions.
-  const applyTags = (doc, slots, aliases) => {
-    const terms = doc.terms();
-    // Tokenization can supply structural tags; literal slots replace them.
-    doc.docs.flat().forEach(term => term.tags.clear());
-    slots?.forEach((slot, i) => {
-      const tags = slot.filter(tag => tag !== '.' && !tag.startsWith('!')).map(tag => {
-        tag = tag.replace(/^#/, '');
-        return aliases[tag] || tag
-      });
-      terms.eq(i).tag(tags, 'fromSpec');
-    });
-  };
-
   const fromSpec = function (spec, { tags: tagMode = 'ignore', failures: failureMode = 'ignore', verbose = false } = {}) {
     if (!['ignore', 'use'].includes(tagMode) || !['ignore', 'throw', 'retain', 'log'].includes(failureMode)) {
       throw new Error('Invalid fromSpec options')
@@ -5839,29 +5955,24 @@ er
     const aliases = this.world().model.one.tagAliases;
     const result = this('');
     result.failures = [];
-    spec.split('\n').forEach((line, index) => {
-      if (!line.trim() || /^\s*#/.test(line)) {
-        return
-      }
-      const { text, tags } = parseLine(line);
+    parseSpec(spec).forEach(({ line, text, tags }) => {
       const doc = tagMode === 'use' ? this.tokenize(text) : this(text);
       let failures = [];
       if (tags !== null && (tagMode === 'use' || failureMode !== 'ignore')) {
         const count = doc.docs.reduce((sum, terms) => sum + terms.length, 0);
-        const patterns = tags.map(slot => toMatchString([slot], aliases));
         const pattern = toMatchString(tags, aliases);
         // Assigning slots is unsafe when the shape or syntax is invalid.
         const canApply = count === tags.length && pattern !== null;
         if (tagMode === 'use' && !canApply && failureMode !== 'log') {
-          const invalid = specFailures(doc, tags, patterns, aliases);
-          throw new Error(`${text.trim()} - ${invalid.map(failure => failure.message).join('; ')}`)
+          const invalid = specFailures(doc, tags, aliases);
+          throw new Error(`${text} - ${invalid.map(failure => failure.message).join('; ')}`)
         }
         if (tagMode === 'use') {
           applyTags(doc, canApply ? tags : null, aliases);
         }
-        if (failureMode !== 'ignore' && (count !== tags.length || pattern === null || !doc.has(pattern))) {
-          failures = specFailures(doc, tags, patterns, aliases)
-            .map(failure => ({ line: index + 1, text: text.trim(), ...failure }));
+        if (failureMode !== 'ignore') {
+          failures = specFailures(doc, tags, aliases)
+            .map(failure => ({ line, text, ...failure }));
           result.failures.push(...failures);
         }
       } else if (tagMode === 'use') {
@@ -5874,7 +5985,7 @@ er
         console.log(logLine(text, tags, detail)); //eslint-disable-line no-console
       }
       if (failures.length > 0 && failureMode === 'throw') {
-        throw new Error(`${text.trim()} - ${detail}`)
+        throw new Error(`${text} - ${detail}`)
       }
       if (failureMode === 'retain' && tags !== null && failures.length === 0) {
         return
@@ -5911,6 +6022,7 @@ er
       one: {
         hash: md5,
         debug: debug$1,
+        parseSpec,
       },
     },
   };
@@ -6227,7 +6339,7 @@ er
     }
   };
 
-  const api$6 = function (View) {
+  const api$7 = function (View) {
 
     /** speedy match a sequence of matches */
     View.prototype.sweep = function (net, opts = {}) {
@@ -6249,7 +6361,7 @@ er
           o.pointer = [
             term.index[0],
             term.index[1],
-            ptr[1] + len
+            term.index[1] + len
           ];
         }
         return o
@@ -6446,7 +6558,7 @@ er
 
   // Choose one necessary hook per rule. A missing required hook guarantees that
   // the rule cannot match, so broader hooks need not enqueue it as well.
-  const buildIndex$1 = function (matches, hooks, hookOrder) {
+  const buildIndex = function (matches, hooks, hookOrder) {
     const index = Object.create(null);
     const seen = new Set();
     const lastRank = Object.keys(hooks).length;
@@ -6522,7 +6634,7 @@ er
     return {
       hooks,
       hookOrder,
-      index: buildIndex$1(matches, hooks, hookOrder),
+      index: buildIndex(matches, hooks, hookOrder),
       always
     }
   };
@@ -6736,7 +6848,7 @@ er
   // is this tag consistent with the tags they already have?
   const canBe = (terms, tag, model) => terms.every(term => canBe$1(term, tag, model.one.tagSet));
 
-  const tagger = function (list, document, world) {
+  const tagger$1 = function (list, document, world) {
     const { model, methods } = world;
     const { getDoc, setTag, unTag } = methods.one;
     const looksPlural = methods.two.looksPlural;
@@ -6795,12 +6907,12 @@ er
   var methods$5 = {
     buildNet,
     bulkMatch: sweep$1,
-    bulkTagger: tagger
+    bulkTagger: tagger$1
   };
 
   var sweep = {
     lib: lib$2,
-    api: api$6,
+    api: api$7,
     methods: {
       one: methods$5,
     }
@@ -7486,7 +7598,7 @@ er
   const cjkStops = new Set('。！？｡');
   const openers$1 = new Set('「『（【〔《〈“');
   const closers = new Set('」』）】〕》〉”');
-  const whitespace = /\s/;
+  const whitespace$1 = /\s/;
   const splitsOnly = /^[.!?‽⸘‼\u2047-\u2049।॥؟۔։።፧။។。]+\s$/;
   const splitsOnlyCjk = /^(?:[.!?‽⸘‼\u2047-\u2049।॥؟۔։።፧။។。！？｡]+\s|[。！？｡]+[」』）】〕》〉”]*)$/;
   const newLine = /((?:\r?\n|\r)+)/;
@@ -7510,7 +7622,7 @@ er
         }
         const runStart = i;
         while (i < line.length && activeStops.has(line[i])) i++;
-        if (i < line.length && whitespace.test(line[i])) {
+        if (i < line.length && whitespace$1.test(line[i])) {
           emit(runStart, i + 1);
           i++;
           continue
@@ -7528,7 +7640,7 @@ er
           while (j < i && cjkStops.has(line[j])) j++;
           let end = j;
           while (end < line.length && closers.has(line[end])) end++;
-          if (end === j || end === line.length || whitespace.test(line[end]) || openers$1.has(line[end])) {
+          if (end === j || end === line.length || whitespace$1.test(line[end]) || openers$1.has(line[end])) {
             emit(from, end);
             if (end > i) i = end;
           }
@@ -7549,7 +7661,7 @@ er
   };
 
   // a letter, number, or symbol/emoji in any script - otherwise it's only punctuation
-  const hasLetter$2 = /[\p{L}\p{N}\p{So}]/u;
+  const hasLetter$3 = /[\p{L}\p{N}\p{So}]/u;
   const hasSomething$1 = /\S/;
 
   const notEmpty = function (splits) {
@@ -7561,7 +7673,7 @@ er
         continue
       }
       //this is meaningful whitespace
-      if (!hasSomething$1.test(s) || !hasLetter$2.test(s)) {
+      if (!hasSomething$1.test(s) || !hasLetter$3.test(s)) {
         //add it to the last one
         if (chunks[chunks.length - 1]) {
           chunks[chunks.length - 1] += s;
@@ -7579,7 +7691,7 @@ er
     return chunks
   };
 
-  const hasLetter$1 = /\p{L}/u;
+  const hasLetter$2 = /\p{L}/u;
 
   const hasNewline = function (c) {
     return Boolean(/\n$/.test(c))
@@ -7599,7 +7711,7 @@ er
       const c = chunks[i];
       sentence += c;
       tail = (tail + c).slice(-64);
-      foundLetter ||= hasLetter$1.test(c);
+      foundLetter ||= hasLetter$2.test(c);
       //should this chunk be combined with the next one?
       if (chunks[i + 1] && !isSentence(tail, abbrevs, foundLetter) && !hasNewline(c)) {
         continue
@@ -7615,88 +7727,91 @@ er
     return sentences
   };
 
-  /* eslint-disable regexp/no-dupe-characters-character-class */
-
   // merge embedded quotes into 1 sentence
   // like - 'he said "no!" and left.'
-  const MAX_QUOTE = 280;// ¯\_(ツ)_/¯
+  const MAX_QUOTE$1 = 280; // ¯\_(ツ)_/¯
+  const MAX_AHEAD = 5;
 
+  // each opening quote, and the marks that may close it
+  // (some marks open a quote in one language, and close it in another)
+  // a third mark means 'not an opener, when that one is around'
   // don't support single-quotes for multi-sentences
-  const pairs = {
-    '\u0022': '\u0022', // 'StraightDoubleQuotes'
-    '\uFF02': '\uFF02', // 'StraightDoubleQuotesWide'
-    // '\u0027': '\u0027', // 'StraightSingleQuotes'
-    '\u201C': '\u201D', // 'CommaDoubleQuotes'
-    // '\u2018': '\u2019', // 'CommaSingleQuotes'
-    '\u201F': '\u201D', // 'CurlyDoubleQuotesReversed'
-    // '\u201B': '\u2019', // 'CurlySingleQuotesReversed'
-    '\u201E': '\u201D', // 'LowCurlyDoubleQuotes'
-    '\u2E42': '\u201D', // 'LowCurlyDoubleQuotesReversed'
-    '\u201A': '\u2019', // 'LowCurlySingleQuotes'
-    '\u00AB': '\u00BB', // 'AngleDoubleQuotes'
-    '\u2039': '\u203A', // 'AngleSingleQuotes'
-    '\u2035': '\u2032', // 'PrimeSingleQuotes'
-    '\u2036': '\u2033', // 'PrimeDoubleQuotes'
-    '\u2037': '\u2034', // 'PrimeTripleQuotes'
-    '\u301D': '\u301E', // 'PrimeDoubleQuotes'
-    // '\u0060': '\u00B4', // 'PrimeSingleQuotes'
-    '\u301F': '\u301E', // 'LowPrimeDoubleQuotesReversed'
-    '\u300C': '\u300D', // 'CornerBrackets' 「」
-    '\u300E': '\u300F', // 'WhiteCornerBrackets' 『』
-  };
-  const openQuote = RegExp('[' + Object.keys(pairs).join('') + ']', 'g');
-  const closeQuote = RegExp('[' + Object.values(pairs).join('') + ']', 'g');
+  const pairs = [
+    ['\u0022', '\u0022'], // straight
+    ['\uFF02', '\uFF02'], // wide
+    ['\u201C', '\u201D', '\u201E'], // english (but it closes a german one)
+    ['\u201F', '\u201D'], // reversed
+    ['\u201E', '\u201D\u201C'], // polish, german
+    ['\u2E42', '\u201D'], // low-reversed
+    ['\u201A', '\u2019\u2018'], // low-single, german
+    ['\u00AB', '\u00BB'], // french
+    ['\u00BB', '\u00AB'], // german
+    ['\u2039', '\u203A'], // single
+    ['\u203A', '\u2039'], // single, reversed
+    ['\u2035', '\u2032'], // prime
+    ['\u2036', '\u2033'], // double-prime
+    ['\u2037', '\u2034'], // triple-prime
+    ['\u301D', '\u301E'], // prime
+    ['\u301F', '\u301E'], // low-prime
+    ['\u300C', '\u300D'], // corner
+    ['\u300E', '\u300F'], // white-corner
+  ];
 
-  const closesQuote = function (str) {
-    if (!str) {
+  // any opening mark - most sentences have none
+  const hasQuote = new RegExp('[' + pairs.map(a => a[0]).join('') + ']');
+
+  const count$1 = function (str, chars) {
+    let n = 0;
+    for (const c of str) {
+      if (chars.includes(c)) {
+        n += 1;
+      }
+    }
+    return n
+  };
+
+  // is there a quotation here, that hasn't closed yet?
+  const isOpen$1 = function (str) {
+    if (!hasQuote.test(str)) {
       return false
     }
-    const m = str.match(closeQuote);
-    if (m !== null && m.length === 1) {
-      return true
-    }
-    return false
+    return pairs.some(([open, close, unless]) => {
+      const n = count$1(str, open);
+      if (n === 0 || (unless && str.includes(unless))) {
+        return false
+      }
+      // the same mark opens and closes
+      if (open === close) {
+        return n % 2 === 1
+      }
+      return n > count$1(str, close)
+    })
   };
 
   // allow micro-sentences when inside a quotation, like:
   // the doc said "no sir. i will not beg" and walked away.
-  const quoteMerge = function (splits) {
+  const quoteMerge$1 = function (splits) {
     const arr = [];
     for (let i = 0; i < splits.length; i += 1) {
-      const split = splits[i];
-      // do we have an open-quote and not a closed one?
-      const m = split.match(openQuote);
-      if (m !== null && m.length === 1) {
-        // is the quote already closed in this chunk? - '“Yes!” said Tom. “No!” said Ann.'
-        const closed = split.match(closeQuote);
-        if (closed !== null && closed[0] !== m[0]) {
-          arr.push(split);
-          continue
-        }
-
-        // look at the next sentence for a closing quote,
-        if (closesQuote(splits[i + 1]) && splits[i + 1].length < MAX_QUOTE) {
-          splits[i] += splits[i + 1];// merge them
-          arr.push(splits[i]);
-          splits[i + 1] = '';
-          i += 1;
-          continue
-        }
-        // look at n+2 for a closing quote,
-        if (closesQuote(splits[i + 2])) {
-          const toAdd = splits[i + 1] + splits[i + 2];// merge them all
+      let str = splits[i];
+      if (isOpen$1(str)) {
+        // look ahead for the sentence that closes it
+        let toAdd = '';
+        for (let n = i + 1; n < splits.length && n - i <= MAX_AHEAD; n += 1) {
+          toAdd += splits[n];
           //make sure it's not too-long
-          if (toAdd.length < MAX_QUOTE) {
-            splits[i] += toAdd;
-            arr.push(splits[i]);
-            splits[i + 1] = '';
-            splits[i + 2] = '';
-            i += 2;
-            continue
+          if (toAdd.length >= MAX_QUOTE$1) {
+            break
+          }
+          if (!isOpen$1(str + toAdd)) {
+            // merge them all
+            str += toAdd;
+            i = n;
+            break
           }
         }
       }
-      arr.push(splits[i]);
+      arr.push(str);
     }
     return arr
   };
@@ -7751,7 +7866,7 @@ er
     //detection of non-sentence chunks:
     sentences = smartMerge(sentences, world);
     // allow 'he said "no sir." and left.'
-    sentences = quoteMerge(sentences);
+    sentences = quoteMerge$1(sentences);
     // allow 'i thought (no way!) and left.'
     sentences = mergeParens(sentences);
     //if we never got a sentence, return the given text
@@ -7802,7 +7917,7 @@ er
   const isBoundary = /^[!?.]+$/;
   const naiiveSplit = /(\S+)/;
 
-  const notWord = new Set(toList(`
+  const notWord$1 = new Set(toList(`
 .
 ?
 !
@@ -7852,7 +7967,7 @@ er
     for (let i = 0; i < arr.length; i++) {
       const word = arr[i];
       //if it's more than a whitespace
-      if (wordlike.test(word) && !notWord.has(word) && !isBoundary.test(word)) {
+      if (wordlike.test(word) && !notWord$1.has(word) && !isBoundary.test(word)) {
         //put whitespace on end of previous term, if possible
         if (result.length > 0) {
           result[result.length - 1] += carry;
@@ -8082,7 +8197,7 @@ er
     return str
   };
 
-  const normalize = function (term, world) {
+  const normalize$1 = function (term, world) {
     const killUnicode = world.methods.one.killUnicode;
     // console.log(world.methods.one)
     let str = term.text || '';
@@ -8107,7 +8222,7 @@ er
       terms = terms.map(t => splitWhitespace(t, model));
       // add normalized term format, always
       terms.forEach((t) => {
-        normalize(t, world);
+        normalize$1(t, world);
       });
       return terms
     });
@@ -8116,18 +8231,20 @@ er
 
   const isAcronym = /[ .][A-Z]\.? *$/i; //asci - 'n.s.a.'
   const hasEllipse = /(?:\u2026|\.{2}) *$/; // '...'
-  const hasLetter = /\p{L}/u;
+  const hasLetter$1 = /\p{L}/u;
   const hasPeriod = /\. *$/;
-  const leadInit = /^[A-Z]\. $/; // "W. Kensington"
+  const leadInit = /^\p{Lu}\. $/u; // "W. Kensington"
+  // an initial in any alphabet - 'А. С. Пушкин'
+  const isInitial = /[ .]\p{Lu}\. *$/u;
 
   /** does this look like a sentence? - str can be the end of it, if foundLetter is given */
-  const isSentence = function (str, abbrevs, foundLetter = hasLetter.test(str)) {
+  const isSentence = function (str, abbrevs, foundLetter = hasLetter$1.test(str)) {
     // must have a letter
     if (foundLetter === false) {
       return false
     }
     // check for 'F.B.I.'
-    if (isAcronym.test(str)) {
+    if (isAcronym.test(str) || isInitial.test(str)) {
       return false
     }
     // check for leading initial - "W. Kensington"
@@ -8178,7 +8295,7 @@ er
   // pl=plural, pp=pages, qt=quarter, fr=french, nee=given name at birth, ss=ship or sections,
   // ver=version, fem/masc, eng=engineering/english, adj/vb/rb/inf=grammar, situ/vivo/vitro=in situ..
   // wr=world record
-  var misc$1 = toList(`
+  var misc$2 = toList(`
 approx
 apt
 bc
@@ -8294,7 +8411,7 @@ nov
 dec
 `);
 
-  var nouns$2 = toList(`
+  var nouns$3 = toList(`
 ad
 al
 arc
@@ -8415,9 +8532,9 @@ yb
 
   // add our abbreviation list to our lexicon
   const list = [
-    [misc$1],
+    [misc$2],
     [units, 'Unit'],
-    [nouns$2, 'Noun'],
+    [nouns$3, 'Noun'],
     [honorifics, 'Honorific'],
     [months, 'Month'],
     [organizations, 'Organization'],
@@ -8675,7 +8792,7 @@ designate
   const methods$2 = {
     alias: (view) => termLoop(view, addAliases),
     machine: (view) => termLoop(view, doMachine),
-    normal: (view) => termLoop(view, normalize),
+    normal: (view) => termLoop(view, normalize$1),
     freq,
     offset,
     index,
@@ -8744,7 +8861,7 @@ designate
     return this
   };
 
-  const api$5 = function (View) {
+  const api$6 = function (View) {
     View.prototype.autoFill = autoFill;
   };
 
@@ -8822,7 +8939,7 @@ designate
   };
   var typeahead = {
     model,
-    api: api$5,
+    api: api$6,
     lib,
     compute: compute$1,
     hooks: ['typeahead']
@@ -8845,26 +8962,26 @@ designate
 
   // generated in ./lib/lexicon
   var lexData = {
-    "City": "true¦:!1:#$%&()*+-./<=>?@[]:士富,くつ,勢伊,和大,幡八,ほか,わあ,みす,古宮,央中,濃美,珂那,芸安,豆伊,蔵武,後豊,日春,陸常;区36市0部区別特京東;いらみば$,かなちたひ,き33く),しよみ,じ*南,つむ,の32はきう,ば$,べない,)に,ま31+い,ら30りどみ,るがつ,わがか東,スプルア南,上2Z中2Y丹2X久2W亀丸,予2V井2U京2T仙2S代2R伯佐,佐2Q作美,保世佐,俣水,倉2P像宗,光2O児可,内2N出2M分大,別2L利足,前2K加草,%,北仙,十万四,南2J原2F取2E口2D-,台仙,吉2C名2B向日,吹笛,呂下,呉,咋羽,&2A唄美,喜久,国29土宇,坂須,坊御,垣28城27埼神,場殿御,堺,塚26#,多知,.25女八,好三,妻下,子24安浦,室根,宮23宿指,寄名,富弥,寺22尻塩,尾21屋1Z山1V岐1U岡1T島1Q崎1O嶋鹿,川1M州1K巣1J巻1I市1G布1F幌札,(1E平1D広帯,庄1C府1B座新,庭1A張19形山,後18御東,志17慈久,戸16所御,手15摩14敷13斐甲,斗北,方12於曽,日11早諫,旭10明豊,曲千,月大,木0Z本0Y村0X杜北,条0W来0V東0U杵臼,松0T板矢,林0S枝藤,柄足南,柏,栖0R根0Q梁高,梅青,條五,梨山,森青,槻高,樽小,橋0P次三,武山,歳千,毛宿,水0O江0N池菊,沢0M河0L治0K沼0J泉0I波0H津0F洲0E浜0D浦0C浪瑞,海0B添浦,渡0A温東,港境,湾野宜,満糸,滑常,潟新,潮八,/,瀬09燕,父08牧小07狩石,玉美小,<,理天,瑳匝,生06田01町00留都,畷條四,県山,真門,知高,石Z砂高,砺南,磐赤,社総,祢美,穂Y竈塩,立X童天,竹大,笠三,築杵,米W粟宍,総V縄沖,置日,美U羽鳥,能飯,脇西,良T芝香,=,若宮,茂加S草天R荘本利由,萌留,萩Q葉千,蕨,蘇阿,蘭室,街八,表之西,西P覇那,見O角鹿,訪諏,諸小,護名,谷N>,豊三,賀M走網,越L路K辺田J進日,道I達伊,那H郡G部F郷三,都E里D野A金東,門9間8関7阜岐,阪6陀宇,附見,陽5雄武,雲出,霞朝,面箕,須4館3馬2駒生,騨飛,高1鶴舞,鷲尾,鷹三,鹿0麻嘉;山,男,鈴;妙,日;対,相2E美;函,大;加,清;南,城;大23松;!一,下;中,串,入,座,笠;長,鳴;みじふ,るきあ,下,中,交,佐05大1嬉,小,志習,日,曇安,曳羽,木串きちい,熊,玉,秦,紫筑,良富,茅,?,裾,賀阿,遠,長0;!内河;!@;万伊,富,白網大;京,西;宇,[,矢小,綾,黒;小,蒲;伊,恵;尾,街四;!京;姫,淡,釧;上,川;伊,佐,加,古,敦,甲,須横;ヶ鎌,刈,千小,守,富,岡,深,熊,越;久津,北,#,新,氷,治多;加,印,川,愛,湖,筑;!高;!上;!/;奈,姶;奄,能,香;常,房南;留久1D登;国,日,知;瑞,赤;明,白,釜,高,黒;大,日十;三,上,下,半,吉#,吹,和3大,太2島,成,戸,日,有,池,沼,浜,牟大,町,発新,益,磐,秋0Y竹,蓮,行,角,豊,酒,野1鉾,飯,高0;前陸,&,@,=;!小陽山;!];十,岸;桐,相,福,羽;!苫;秩,養;清,綾;佐,船大;東,熱,西;ヶ袖,三,勝,土,松;小,居新,(,横,長,高;大,珠,野;!中,君,唐,大0宮,富,摂,更木,江,沼,海,焼,福,草,魚;!泉;丹,砺,阿;五,和;仙気,岩,魚0X鹿;今,宇;古,白;三,所,湯,滝,稲,米,花尾,藤,見岩,金;松,河寒,狛,近東,鯖;出,垂,射,清佐土;前,船,行,豊;ヶ駒,久阿,彦,東;神,鳥;小,田富,館;下,小,本二,浜,若津会,高;伊,加,国,坂,大,栗;安,朝,潮;三,西;大,田,羽;北,松,橋,洲,熊;三,厚,志,栃,茨;!張尾;向,春;多喜,枚,直,行;倉,稲;多,志;久長,取,幸,横;二,八,坂,室,平,松,水,瀬,神;合,布志;丹京,筑;名,夕;恵,真;別,大,宰太,甲,防;新,本;小,(,赤;!江近;由,調;々野,日0;四,廿;石,花;本,鴻;九0奥,甲;北,南;の紀,古加,吉,大,屋寝,市,平,掛,旭,柳,桜,桶,津0深,渋,滑,滝,<,田,砂,立,菊,豊,賀須,野吉,魚糸,鴨;中,木;ヶ0前御,%,大,宮,尼,岡,川,枕,柏,長,韮,須,高;茅,龍;ヶ鶴,三,五,児鹿,-,和宇,広1徳,昭,松0津,田江,福,糸,羽,輪,霧,高,鹿;小,東;!北,東;亀,富,延,白,盛,真,石,福,笠,藤,豊,長,静,高,鶴;土,壱;上,亀,勝,守,富,小,岡,村2松E歌和,津,流,烏M犬,狭1白,知福,福,篠波丹,郡0飯,館,高;!&;!阪大;!東,?;古名0芦,鹿;!北;七,上,八,荒,西;井藤,分国,通善,音観;一,#,大],新,本,西,都宇;孫我,王八,米,逗,銚;!国四;宝,平,貝,飯;南,宇,安,小,新,稲,結,茨北,葛,見豊,賀多,都,野大;大,石;の>,南,岩;!東;桑,玉,老海;人,倉;守,山,川,浅;名,香,鳥;三,之牧,井,務各,%,塩2島1川所五,市,庄,松,柏,栗,模相,橿,田0竹,米,茂,野上;!大,小;!南;須那;周,日,江,泉,海,湖,碧,阪,阿,雲,香;備,弘,豊,越;士,江,登,紋,芦;坂,岩;川摩薩,志歌,戸瀬,稚,胎;!和,日;佐,岩,朝,鎌;伊,土,宇;八,千八,能;大,雲;岡長,東西;坂,[,柳,桜,白,福,袋,金小,長;伊,西;佐,多,牛;伊,南;安,府,豊;北,村,潟,郡;うが+か,くさ,*;あ,たいさ,つさ南,やみ,るう;つた,びえ;ぬさ,わい;$;並杉,京文,北,.,宿新,島豊,川3東2橋板,港,田1立足,谷0野中,飾葛,馬練,黒目;渋,田世;代千,墨,大;台,江;品,戸江,荒",
-    "Country": "true¦:!1:#$%&()*+-./<=>?@[]^_`~:ルブ,トス,アニ,ガン,シー,ャシ,ンセ,フア,ェウ,ルア,バル,アグ,ーュ,ウサ,オラ,ジン,ァフ,ルベ,リマ,ラカ,ィデ,シン;ア0Kイ0I>ビ%ギ,エ0H?パ,カ0F&ト,ク0Dコ0Cゴ0B(ルラベ,@#,ス09ズーリベ,ソ[ナキ#,タルマ,ダ05チ04ツ03デ]ボーカ,ト02ドWナVネオレラエシ,ノ^UバSフバ_・ノルゴナ,ブ`Tペ~リプ・メトUボソコ,マRムナQ)リギ,ュシデラグンバ,ラPリOルJロIン9ー8国3島諸1本日,湾台,邦連0鮮朝北;アシネロクミ,国長首ブラア;クック,ルャ(マ,ン0;モロソ,ー`ナレグびよおト*ンビ0X;カニ3中,和共0韓;アビラスゴーユ旧%ドケマ,カ1ゴ0主民ゴ0;ンコ;ニ0リ+央中;ミド;-ルノ,ギ],ジRマンャミ,リ&ハ,ルペ;イ7カチバ,タ3ダ1チンゼ.,デー-ス,ナベ,ノバレ,ピリQボガ,メエイ,ャジイ/ゼア,ライ,ー0;マオ,ルメカ,レーバ;ルヨ,ース0;!南;ス0ーブ;キ1ニ0フザカ;ガ+,メクルト;ジタ,パ,ベズウ;タュ~テヒリ,ペス;グネテ3モコ;ウナ,ェ(セ,エラスイ,カスガダマ,ガ3ゴ2ジラブ,$エニド沿,ド1バツ,ー0;ェジニ,タカ,パネ,ポ&シ,モィテ東,ワボジトーコ;アクエ,/サルエ;ンモ;トルポ,ネセ;チ,マ;エズネベ,ゴGドGハサ西,マテ<;トベ,リス;ナパ,ハバ;ド0=キ;ルモ;ンサ;アイガ,イラクウ,チスレパ,ビゴェツルヘ・%スボ,ワツボ,ーガ;ャチ,ン0;イ,ラ0;ジワス,ス2^ソ,ル2ン1ー0;ジ=ニ,ポ;ィフ;イア;ソレ,プジエ,ー-ク;アヌバ,イド;イハ,ブジ;ナ2ン1ーブーバ・<ィテ0;ンア;ガウ,ラオ,ワル;カ,レグ;イス,?,ギルキ,ド/バ,バリキ,ビイネ・ー[$リクQ)Lラュ@ホ,リギイ,ロプキ0ンラフ;!北;バト・ドーダニリト,ート;ェチ,シキメ,ッロモ,ナモ,ルト;ライ,#*クル,ー0;ビンザモ,マンデ;イマャジ,リ0ンラリス;タスコ,+南,メア;ウニ,ブバンジ;<0ウラマ,タ,ネ5;ラパ,ルウ;キバGグ_ニ,シEジDチCニ8ビ5ピオチエ,モサ,リ0;ェジ3ガ2シ,タイ,ト0ベリ,マソ,ラ$1;ス0リエ;ーオ;#;イナ,.;トラ,ミナ,ラアジ>,リ1ルセ,ン0;ガ,ザ,ロコ;!ボ;アトリ,ギ2ケ,ザンタ,タ1$エ,バ0ベ7マール,メ0;.;リーモ;!=ニアプパ,道赤;アロク,セオ南;ニュチ,ハブア,ボンカ,ーョジ;ネドンイ,ル0ロ,ーレマ;ト*;ロス",
-    "Noun": "true¦:々人,い0Pう0Oえ0Nく0Mしとこ,すあ,たしあ,ち持気,つ,てっさあ,べ夕,み休,り0Lれ切,ろ後,ん0Jジーペ,チン0Iトンセーパ,ドンポ,プッコ,ム0Gリミ,ル0Eロ0Dン0Cヶ,上,下,中0B乳牛,事,人0A今,件,位,体,供子,個,倍,側,傘,元,兄,光,内,円,冊,冬,分,則規,前09割,匹,午正,卵,口,台,右,号,名07呂風,味意,和06品,員05噌味,回,因原,図地,国,園公,堂食,塩,声,夏,外,夜04夢,夫,奥,女,妹,妻,姉,娘,子03字02学大,定予,客,室01家,対,尾,局便郵,屋00山,島,川,左,市Z布財,師護看,席,年W店V度,庭,弟,当弁,形,後午,徒生,心,性U成平,戸,所T扉,手S才,指,数,方R族家,日Q旬P春,昼,時,晩O暦西,書N月M服,朝L末週,本,机,村,束,杯,枚,果結,校学,棟,森,業授,横,橋,機行飛,正大,歯,歳,段値,母K気J水,池,油醤,治明,泊,法I海,港空,湖,火,点,為H父K物G琲珈,瓶,生F由理,男,町,画計,界世,畑,番,発,皆,皿,目E県,真写,着,碗茶,社会,秋,秒,空,窓,章D端,筆C筒封,箇,箱,箸,節季,米,粒,糖砂,紀世,紙B組,絵,緒一,羽,者医,耳,聞新,肉,肩,腕,腹,舎田,船,色,茶お,菜野,葉言,行銀,街,袋,親両,角,計時,話,誌雑,語9課,足,路道,車8軒,輪指,通,週7道,達友,部,都首,酒,量,金6鉄下地,銭,鍵,鏡眼,長5間4院病,階,隣,隻,雨,雪,雲,雷,震地,面,靴,鞄,音,頁,頭,題3顔,風,飯1館0首,駅,験試,魚,鼻,齢年;書図,物博,画映,術美;ご0御;!昼,晩,朝;問,宿;!人,分,年,日,時,秒,週;社,部;!お,料,税;!今,先,来P毎;!動自,転自,電;単,国0本日,英,言;中,韓;!手;!鉛;!文;!人,個,回,番;先,学;!べ食,み飲,果,着,荷;!所;文,方;!天;!祖;!今,毎;!か,カ,ヵ,ヶ,今,先,来A正,毎,箇;科教,葉,辞;今,毎;下,中,初;!今,前,平,当,後明,明,昨7本,毎,翌;!夕;!切;!住,務事,台,場;女,男;!茶喫;!今,去,昨1来0毎,翌;!再;!一;!都;本,百八,部;!教;文,漢,苗;帽,息,椅;!今,昨,深;店,社会;令,昭;!仮0;平,片;!元紀,午,名;!二,大;!ん真,夜真,背;ォウ,ト,パ,ペ;キ,ーユ;ト0ド;ッリ,ーメ1;ゴし消,ラグ0;!ロキ;イ,セ;さ0ゃち赤;客お,皆;辺,通;近,遠;答,考;のき,ょき;ととお,違",
+    "City": "true¦:!1:#$%&()*+-./<=>?@[]^_`~:士富,くつ,勢伊,和大,幡八,京東,台仙,宿新,古名,幌札,縄沖,葉千,阪大,ほか,わあ,みす,古宮,央中,濃美,珂那,芸安,豆伊;),区37*,+,屋-,岡福,島広,崎36市0.,戸神,浜横,玉埼,/,良奈,<,谷渋,部区別特),都京,=;いらみば$,かなちたひ,き33く>,しよみ,じ?南,つむ,の32はきう,ば$,べない,>に,ま31@い,ら30りどみ,るがつ,わがか東,スプルア南,上2Z中2Y丹2X久2W亀丸,予2V井2U京2T仙2S代2R伯佐,佐2Q作美,保世佐,俣水,倉2P像宗,光2O児可,内2N出2M分大,別2L利足,前2K加草,%,北仙,十万四,南2J原2F取2E口2D[,*,吉2C名2B向日,吹笛,呂下,呉,咋羽,&2A唄美,喜久,国29土宇,坂須,坊御,垣28城27埼神,場殿御,堺,塚26#,多知,]25女八,好三,妻下,子24安浦,室根,宮23宿指,寄名,富弥,寺22尻塩,尾21屋1Z山1V岐1U岡1T島1Q崎1O嶋鹿,川1M州1K巣1J巻1I市1G布1F.,(1E平1D広帯,庄1C府1B座新,庭1A張19形山,後18御東,志17慈久,戸16所御,手15摩14敷13斐甲,斗北,方12於曽,日11早諫,旭10明豊,曲千,月大,木0Z本0Y村0X杜北,条0W来0V東0U杵臼,松0T板矢,林0S枝藤,柄足南,柏,栖0R根0Q梁高,梅青,條五,梨山,森青,槻高,樽小,橋0P次三,武山,歳千,毛宿,水0O江0N池菊,沢0M河0L治0K沼0J泉0I波0H津0F洲0E浜0D浦0C浪瑞,海0B添浦,渡0A温東,港境,湾野宜,満糸,滑常,潟新,潮八,^,瀬09燕,父08牧小07狩石,玉美小,_,理天,瑳匝,生06田01町00留都,畷條四,県山,真門,知高,石Z砂高,砺南,磐赤,社総,祢美,穂Y竈塩,立X童天,竹大,笠三,築杵,米W粟宍,総V/,置日,美U羽鳥,能飯,脇西,良T芝香,`,若宮,茂加S草天R荘本利由,萌留,萩Q<,蕨,蘇阿,蘭室,街八,表之西,西P覇那,見O角鹿,訪諏,諸小,護名,谷N~,豊三,賀M走網,越L路K辺田J進日,道I達伊,那H郡G部F郷三,都E里D野A金東,門9間8関7阜岐,阪6陀宇,附見,陽5雄武,雲出,霞朝,面箕,須4館3馬2駒生,騨飛,高1鶴舞,鷲尾,鷹三,鹿0麻嘉;山,男,鈴;妙,日;対,相2E美;函,大;加,清;南,城;大23松;!一,下;中,串,入,座,笠;長,鳴;みじふ,るきあ,下,中,交,佐05大1嬉,小,志習,日,曇安,曳羽,木串きちい,熊,玉,秦,紫筑,良富,茅,蔵武,裾,賀阿,遠,長0;!内河;!後豊;万伊,富,白網大;京,西;宇,日春,矢小,綾,黒;小,蒲;伊,恵;尾,街四;!京;姫,淡,釧;上,川;伊,佐,加,古,敦,甲,須横;ヶ鎌,刈,千小,守,富,岡,深,熊,越;久津,北,#,新,氷,治多;加,印,川,愛,湖,筑;!高;!上;!^;奈,姶;奄,能,香;常,房南;留久1D登;国,日,知;瑞,赤;明,白,釜,高,黒;大,日十;三,上,下,半,吉#,吹,和3大,太2島,成,戸,日,有,池,沼,浜,牟大,町,発新,益,磐,秋0Y竹,蓮,行,角,豊,酒,野1鉾,飯,高0;前陸,&,後豊,`;!小陽山;!陸常;十,岸;桐,相,福,羽;!苫;秩,養;清,綾;佐,船大;東,熱,西;ヶ袖,三,勝,土,松;小,居新,(,横,長,高;大,珠,野;!中,君,唐,大0宮,富,摂,更木,江,沼,海,焼,福,草,魚;!泉;丹,砺,阿;五,和;仙気,岩,魚0X鹿;今,宇;古,白;三,所,湯,滝,稲,米,花尾,藤,見岩,金;松,河寒,狛,近東,鯖;出,垂,射,清佐土;前,船,行,豊;ヶ駒,久阿,彦,東;神,鳥;小,田富,館;下,小,本二,浜,若津会,高;伊,加,国,坂,大,栗;安,朝,潮;三,西;大,田,羽;北,松,橋,洲,熊;三,厚,志,栃,茨;!張尾;向,春;多喜,枚,直,行;倉,稲;多,志;久長,取,幸,横;二,八,坂,室,平,松,水,瀬,神;合,布志;丹京,筑;名,夕;恵,真;別,大,宰太,甲,防;新,本;小,(,赤;!江近;由,調;々野,日0;四,廿;石,花;本,鴻;九0奥,甲;北,南;の紀,古加,吉,大,屋寝,市,平,掛,旭,柳,桜,桶,津0深,渋,滑,滝,_,田,砂,立,菊,豊,賀須,野吉,魚糸,鴨;中,木;ヶ0前御,%,大,宮,尼,岡,川,枕,柏,長,韮,須,高;茅,龍;ヶ鶴,三,五,児鹿,[,和宇,広1徳,昭,松0津,田江,福,糸,羽,輪,霧,高,鹿;小,東;!北,東;亀,富,延,白,盛,真,石,福,笠,藤,豊,長,静,高,鶴;土,壱;上,亀,勝,守,富,小,岡,村2松E歌和,津,流,烏M犬,狭1白,知福,福,篠波丹,郡0飯,館,高;!&;!=;!東,蔵武;-0芦,鹿;!北;七,上,八,荒,西;井藤,分国,通善,音観;一,#,大陸常,新,本,西,都宇;孫我,王八,米,逗,銚;!国四;宝,平,貝,飯;南,宇,安,小,新,稲,結,茨北,葛,見豊,賀多,都,野大;大,石;の~,南,岩;!東;桑,玉,老海;人,倉;守,山,川,浅;名,香,鳥;三,之牧,井,務各,%,塩2島1川所五,市,庄,松,柏,栗,模相,橿,田0竹,米,茂,野上;!大,小;!南;須那;周,日,江,泉,海,湖,碧,阪,阿,雲,香;備,弘,豊,越;士,江,登,紋,芦;坂,岩;川摩薩,志歌,戸瀬,稚,胎;!和,日;佐,岩,朝,鎌;伊,土,宇;八,千八,能;大,雲;岡長,東西;坂,日春,柳,桜,白,福,袋,金小,長;伊,西;佐,多,牛;伊,南;安,府,豊;北,村,潟,郡;うが@か,くさ,?;あ,たいさ,つさ南,やみ,るう;つた,びえ;ぬさ,わい;$;川,長;並杉,京文,北,],+,島豊,川3東2橋板,港,田1立足,谷0野中,飾葛,馬練,黒目;渋,田世;代千,墨,大;台,江;品,戸江,荒",
+    "Country": "true¦:!1:#$%&()*+-./<=>?@[]^_`~:ルブ,トス,アニ,ガン,シー,ャシ,ンセ,フア,ェウ,ルア,バル,アグ,ーュ,ウサ,オラ,ジン,ァフ,ルベ,リマ,ラカ,ィデ,シン;ア0Kイ0I>ビ%ギ,エ0H?パ,カ0F&ト,ク0Dコ0Cゴ0B(ルラベ,@#,ス09ズーリベ,ソ[ナキ#,タルマ,ダ05チ04ツ03デ]ボーカ,ト02ドWナVネオレラエシ,ノ^UバSフバ_・ノルゴナ,ブ`Tペ~リプ・メトUボソコ,マRムナQ)リギ,ュシデラグンバ,ラPリOルJロIン9ー8国3島諸1本日,湾台,邦連0鮮朝北;アシネロクミ,国長首ブラア;クック,ルャ(マ,ン0;モロソ,ー`ナレグびよおト*ンビ0X;カニ3中,和共0米,英,韓;アビラスゴーユ旧%ドケマ,カ1ゴ0主民ゴ0;ンコ;ニ0リ+央中;ミド;-ルノ,ギ],ジRマンャミ,リ&ハ,ルペ;イ7カチバ,タ3ダ1チンゼ.,デー-ス,ナベ,ノバレ,ピリQボガ,メエイ,ャジイ/ゼア,ライ,ー0;マオ,ルメカ,レーバ;ルヨ,ース0;!南;ス0ーブ;キ1ニ0フザカ;ガ+,メクルト;ジタ,パ,ベズウ;タュ~テヒリ,ペス;グネテ3モコ;ウナ,ェ(セ,エラスイ,カスガダマ,ガ3ゴ2ジラブ,$エニド沿,ド1バツ,ー0;ェジニ,タカ,パネ,ポ&シ,モィテ東,ワボジトーコ;アクエ,/サルエ;ンモ;トルポ,ネセ;チ,マ;エズネベ,ゴGドGハサ西,マテ<;トベ,リス;ナパ,ハバ;ド0=キ;ルモ;ンサ;アイガ,イラクウ,チスレパ,ビゴェツルヘ・%スボ,ワツボ,ーガ;ャチ,ン0;イ,ラ0;ジワス,ス2^ソ,ル2ン1ー0;ジ=ニ,ポ;ィフ;イア;ソレ,プジエ,ー-ク;アヌバ,イド;イハ,ブジ;ナ2ン1ーブーバ・<ィテ0;ンア;ガウ,ラオ,ワル;カ,レグ;イス,?,ギルキ,ド/バ,バリキ,ビイネ・ー[$リクQ)Lラュ@ホ,リギイ,ロプキ0ンラフ;!北;バト・ドーダニリト,ート;ェチ,シキメ,ッロモ,ナモ,ルト;ライ,#*クル,ー0;ビンザモ,マンデ;イマャジ,リ0ンラリス;タスコ,+南,メア;ウニ,ブバンジ;<0ウラマ,タ,ネ5;ラパ,ルウ;キバGグ_ニ,シEジDチCニ8ビ5ピオチエ,モサ,リ0;ェジ3ガ2シ,タイ,ト0ベリ,マソ,ラ$1;ス0リエ;ーオ;#;イナ,.;トラ,ミナ,ラアジ>,リ1ルセ,ン0;ガ,ザ,ロコ;!ボ;アトリ,ギ2ケ,ザンタ,タ1$エ,バ0ベ7マール,メ0;.;リーモ;!=ニアプパ,道赤;アロク,セオ南;ニュチ,ハブア,ボンカ,ーョジ;ネドンイ,ル0ロ,ーレマ;ト*;ロス",
+    "Noun": "true¦:々人,い33う32え31く30さ2Zしとこ,すあ,たしあ,ち持気,つ,てっさあ,べ夕,み2Yり2Xれ切,ろ後,ん2Vジーペ,チン2Uトンセーパ,ドンポ,プッコ,ム2Sリミ,ル2Qロ2Pン2Oヶ,上2N下2M中2L丼牛,乳牛,争戦,事2K人2J今,代2I件2H任責,会2G位,低最,体2F例,供子,価物,個,倍,候気,値価,側2E傘,備設,優俳,元,兄,光,入収,具道,内2D円,冊,冬,出い思,分2C初最,判裁,利権,刺名,則規,前2B割,劇演,力2A務義,化文,北東,匹,午正,卵,去過,口29台28史歴,右,号27司寿,合26名24向23呂風22味21和20咳,品1Z員1X喩比,嘘,噂,噌味,回,因原,囲範,図地,国1W園公,土,在現,型新,域地,堂食,報情,場1V塩,境環,壁,士1U声,夏,外1T夜1S夢,夫,奥,女1R妹1Q妻,姉,娘,婦1P子1N字1M学1L宅住,官警,宙宇,定予,実1K客1J室1I害1H家1G容内,密秘,察警,対,射注,尾,局便郵,屋1F山,島,川,州1E工人,左,市1D布財,師護看,席,帯携,常通,年1A床,店19府政,度18庫蔵冷,庭,式17弟16当15形,律法,後14徒生,心13性11情感,想感,態状,慣習,成平,我怪,戚親,戸,所10扉,手0Z才,拠証,指,授教,故事,数0Y料0X方0V族家,日0U旬0T易貿,星,春,昼,時,晩0S暦西,書0R月0Q服,朝0P期時,木,末週,本0O机,村,束,来0N杯,東関,枚,果0M校0K根屋,格0J案草,械機,棟,森,業0I楽音,標目,模規,権政参,横,橋,機0H歌,正大,歯,歳,段0G母0F毛の髪,氏彼,民0E気0D水,氷,池0C油0B治0A況状,泊,法09波津,海,涙,済経,温気,港空,湖,源資,火,点08為07然自,煙,熱,爪,父0F物04球地,琲珈,瓶,生02産土お,由01男,町,画00界世,畑,番Z療医,発,的目,皆,皿,益利,目Y相首,県,真写,着,督監,石,砂,碗茶,社会,秋,科学,秒,空,窓,章X端,符切,筆W等平,筒封,策政,箇,算予,箱,箸,節季,籍国,米,粒,糖砂,紀世,紙V組U絵,緒一,線幹新,績成,織組,置T義S羽,者R耳,聞新,肉Q肩,育教,肺,胃,能P脳,腕,腹22膚皮,臓心,臣大,舎田,船,色,花,茶お,草,菜野,葉O薬,虫,融金,血,行銀,術N街,表代,袋,西関,見M親L角K計時,設施,許免,試入,詩,話,誌雑,語I説小,課,論結,識知,議決,象印,賃運,資投,質品,足,路道H身刺,車G軒,輪指,近最,通F週E道D達友,邪風,部C都首,酒22重体,量,金B鉄下地,銭,鍵,鏡眼,長A間9関玄,院8険保,陽太,階,際国,隣,隻,離距,雨,雪,雲,雷,震地,面7靴,鞄,音,頁,領統大,頭,題6顔,類5風4食3飯1館0首,馬,駅,験試,骨,高最,髪,魚,鳥,麦蕎,鼻,齢年;書図,物博,画映,術美;ご0御;!昼,晩,朝;夕,昼,朝;!台;人,書,種;主,問,宿,話;!地,画,表;学大,病;!人,仲,分,年,日,時,期,瞬,秒,週;会,市,社,身,部;!お,年,料,税;!一,学;!海北;!今,先,来0W毎;!交;!動自,転自,電;!速高;単,国0本日,英,言;中,韓;!方;!両;会,意;手,技,美,芸;!言;才,知;!牛,筋,豚,鶏;医,学,若,記,齢高;意,講;位,装;!番;!手;!鉛;!文;!人,個,回,番,科;!順;映,計;理,自;先,学0校高;!中,大,小,留;!しと落,べ食,み1り0れ忘,動,建,果,植,生,着,荷;乗,贈;読,飲;!所;!差交;憲,文,方;政,明;石,醤;!電;!天,景,病,空,電;住,国,市;!祖;値,手,階;濯洗,行飛,除掃;企,商,工,授,産,農;価,性;学0高;!中,小,等高;効,結;将,未;!見;!今,毎;!か,カ,ヵ,ヶ,今,先,来K正0B毎,箇;文,科教,葉,辞;今,毎;下,中,初;!今,前,平,当,後明,明,昨H本,毎,翌;!い0え考,き生,りや,両,地,夕,見;使,言;原,材,燃,給,資,食;!回,点;!切,歌,相,転運,選;!住,務事,台,場,究研;女,男,能可,要0;必,重;!中,関;以,午,最;弁,本;!兄;学入,業卒;!態,温,湿,程;!茶喫;!今,去,少,昨1来0毎,翌;!再;!一;!都;九,本;本,百八,部;!作,画,門専;災,被;!教,究研;!乗;事,真;大,数,文,科;文,漢,苗;の0帽,息,椅,菓お;女,男;主,夫;!姉;!少;!今,昨,深;!海;博,護弁;工,市,車駐;!四,外;店,社0職,議;!会;!商,製,食;令,平,昭;意,興,趣;!お;傾,方;!仮0;平,片;場,連;!信,番,記;!舞;!人;能,電;!以,元紀,午,名;!半,気,部;!以,国;!内,外;!全,団;み飲,事理,員委,国,機,社,議,都;!事,条;年,時,現;!二,他,個,国外,大,恋,本,老;!火,理,知,記;!ん真,夜真,背,途;!以,地,廊;!以,売;ォウ,ト,パ,ペ;キ,ーユ;ト0ド;ッリ,ーメ1;ゴし消,ラグ0;!ロキ;イ,セ;さ0ゃち赤;客お,皆;周,祭お,辺,通;休,痛,込見;き大,速,重,長,高;多,近,遠;答,考;のき,ょき;ととお,合り知,違",
     "Date": "true¦:いととお,う9しとこ,すあ,たしあ,てっさあ,べ夕,夜8年5日4旬3晩2月1朝2末週,週0;今,先,来5毎;今,先,来4正,毎;今,毎;下,中,初;今,前,平,当,後明,明,昨2本,毎,翌;今,去,昨1来0毎,翌;!再;!一;今,昨;のき,ょき",
     "Time": "true¦:中夜真,午正,夜0方夕,昼,朝;!深",
     "AmPm": "true¦午0;前,後",
     "Season": "true¦冬,夏,春,秋",
-    "SuruVerb": "true¦:了終,事D介紹,供提,価評,係関,備準,像想,入輸,内案,出輸,力努,功成,加C動B化変,可認,告報,問質,善改,営運,売販,始開,婚結,定決,対反,少減,帰復,張緊,強勉,待A得納,心安,応対,意9慢我,慮8憶記,成7択選,敗失,文注,断判,明6更変,期延,束約,査調,権棄,止中,歩散,決解,活生,濯洗,物い買,現実,理5用4発3着到,票投,究研,約2絡連,習練,脱逸,行1表発,見発,解理,言発,討検,設建,話0認確,談相,論議,謝感,議会,転運,造製,配心,長成,除掃,響影,験経;会,電;実,旅;予,契;出,開;使,利;修,料,管;発,説;完,賛;考,遠;注,用;招,期;活,移,運;参,増;仕,返",
+    "SuruVerb": "true¦:い願お,下低,了終,争競,事06亡死,介紹,令命,供提,価評,係関,信05備準,像想,光観,入04内案,出03判批,別区,制規,刻遅,力02功成,加01動00勝優,勤出,化Z北敗,及普,可Y告報,問X善改,営W国帰,在存,売V大拡,奏演,奮興,始開,婚U存保,学T宅帰,定S対反,導指,小縮,少減,展発,席R帰復,張Q強勉,当担,待P得納,復回,心安,応対,意O慢我,慮N憶記,成M択選,拶挨,持L挙選,捕逮,援応,摘指,撃攻,敗失,文注,断判,施実,昇上,明K更変,望希,期延,束約,析分,査調,格合J案提,業I権棄,止H歩G求要,決解,活生,渉交,演出,濯洗,物F現実,理E生D産生,用C発B着到,知通,社退,票投,究研,策対,管保,約A索検,絡連,続継,練訓,置設,習9考参,職就,脱逸,致一,行8表発,見発,解理,言発,討検,設建,訳7証保,話6認確,談相,請要,論議,謝感,議会,護保,躍活,転運,較比,退引,送5造製,連関,道報,達4配心,録3長成,限制,院2除掃,障1雇解,革改,響影,頼依,験0;受,経;保,故;入,退;登,記;発,配;放,発;会,電;翻,通;実,旅,流;予,復,練;予,契;出,開;使,利,採;発,誕;修,処,整,料,管;い買,見;散,進;中,禁,防;作,卒,営;!不;発,説;支,維;作,完,賛,達;考,遠;注,用;招,期;主,出,緊;出,欠;決,設;入,留,見;結,離;発,販;経,運;訪,質;許,認;変,悪;感,活,移,運;参,増;入,出,努,協;外,提,輸;購,輸;受,返,送;仕,返,食",
     "Pronoun": "true¦!1:#$%&(:やつ,しゃ,くし,まえ,いつ;あJおHかFきDこCしょうせい,じぶん,そCてBへいIぼく,#,わ7俺6僕,儂,其奴,吾,小生,弊社,彼5御4我2手前,此奴,私1自分,貴0;下,女,官,方,様,男,社;!たち;!々,が0等;!社;宅,社;!女,奴,等;!様;が2し,た1て,れ0;!ら,われ;%,し;!$;&,めえ;(,#;か0さま,$,み;!ん;のじょ,れ0;!ら;いら,たく,&,ら,れ,ん0前,宅;$;(,た1なた,の0#,んた;かた,ひと,人,方;い,%,し",
     "Adverb": "true¦:!1:#$%&()*+-.<=>?@[]^_`~:うど,っい,とご,まあ,ちい,くい,きっ,ょじ,っけ,かい,こそ,すま,たか,だま,ばし,通普,まい,んあ,るま,いだ,ょし; 0Q々時,あ&ま,い0Hう0Eか0Cが.,き0Bく09ぐ07けだるきで,<<,し05==,ず04せ#,そよお,たが>,?,(んま,つ),てXでWとUどTなんみ,にM@@,ひぜ,びKぶJめじからあ,もDやはも,ゅし$,らCり7るすく,ろ6ん4一万,人一,体3分2変大,外1夫丈大,定の案,対絶,局結,層一,度丁,当相,応一,接直,旦一,構結,段普,然0番一,種一,約,[,部全;全,突;以,意;十,大;一,大;さくた,せ]て～Dぜんぜ,た$,だんだ,どCば(,ぶ0;いず,うゅじ,た;いろい,しむ,そろそ;かっす,*3くっ2とひ,な1はや,ぱっや,びんの,ま0;あ,^;か,きい;び,ゆ;は,_;かれこ,),たしかしも,や#,わQ;し4つい,て1でまくあ,に0;.,],り&,今;し#,と,～0;にな0らL;んど;?;`,う+`;た0再;たふ,びた;々別,い5う3えま,か2き$,ぐす,たZだいあ,で1どTま0~$,りかば,上以,主,今,前,実,常非,度一,当本,後最,急,気一,特,間;い,た;す,ま;い,した;とんほ,ゅき,+0;い,ひ;たみ,つ;うょち,んとほ;っ0ふ,りわ,割;き,ず,も,や,ょち;とあ,_,後;え3し1つか,め0;じは,初,極;いた,#,た0決;は,果;あ,敢;);>;ま,ら8必;こす0% / く% / き%,少;!少;す0直っ真;!っま;%とこ,べるな,や0ょ*け,よ,らそお,早;うよ,は;っさ,どきと;なかな,に0何か;なか;お1こ0そAつふ,とうと,ど,も,ゅちっ~,+の^;!-;(;がい,た7ていた,な～0ぱ7;く5てし4に2もに1り0;&;#;た0つべ,別;っめ;-,決;たっま,全;$;々色,[",
     "Adjective": "true¦:!1:#$%:もお,かし,たあ;い0;い05お04か01が00きZくYごす,さXしOすLずま,そKたJつIとふ,どひ,なEねいて,ばや,ぱっDまCむBめうゆ,#,やは,よAら8る6ろ4わ3丸,低,偉,円,凄,厚,古,味不,固,多,太,安,寒2広,弱,強,怖,悪,惨,愛可,手上,早,暑,暗,汚,浅,深,温,濃,熱,狭,甘,痛,白1眠,短,硬,細,緩,良,色黄,若,苦,荒,薄,角四,賢,赤,軽,辛0近,速,遅,遠,酷,醜,重,鈍,鋭,長,青,高,黒;!塩;!面;!肌;こ,よ;いき,く,し0ひ;!#;か0ず,だ,ぬ,ふ,ま,わ,明;!あ;あ,え,か0つ;!おし;!つ;さ,ざだは,ね;あ,う,せ;す,酸;いたっも,くす,た2の1ぶあ,らま0危,少;つ,詰;くょりみ,力魅;$,き;あ,き;い,か,めつ,冷;お,ほ;う,や0;!みし0;たし,親;いお,か6が5くつう,さや,ず4だた3な2のた,ほ,ま1も頼,ら0れう,ろ恐,わ疑,人大,優,厳,味美,喧,嬉,寂,忙,応相,悔,悲,惜,新,易,楽,欲,正,涼,激,珍,眩,美,苦,詳,貧,難;ずめ,%,ばす,晴素,汚;好,望;か,とお;!慌;す,ま;そい,騒;ず0懐;む,恥;いち,だ,小;$,にみ,ひ;おお,大;な,に;あ,じみ,た1ち,ら0わ,暖,温;わや,柔;!%;あ,お,と;!わか",
     "AdverbialParticle": "true¦:いら2か1けだ,つず,ど0らや,りかば;な,ほ;と,んな;く,ぐ",
-    "NaAdjective": "true¦:々色,いGうEかBき9くどこ,こんが,ず8たへ,ち7つ5ぶ8まひ,めじま,りんべ,ん4価高,全安,切親,利便,単簡,名有,固頑,変,夫丈,寧丁,常3念残,手2敵素,料無,暇,気元,独孤,的1目面真,要重,険危,雑複,鮮新,麗0;奇,綺;交社,力魅,均平;上,下;正,異;けき,せ1ぜんあ,たんか,ねんざ,へ;ざくふ,せ0;んし;もねかお,持金お;うょじ;す,て0んげ,好;うこゃし,くょりみ,す,んきいへ;うこ,ずし,や1ら0静;めな,滑;ぎに,ざあ,賑,鮮;ょじい0ようゅじ;!せ;らき,れき,わいさ,嫌0幸;!大",
+    "NaAdjective": "true¦:々色,いNうLかIきGくどこ,こんが,ずFせ幸,たへ,ちEつCぶFまひ,めじま,りんべ,んB事A価高,便不,全9切8別特,利便,剣真,単簡,名有,固頑,変,夫丈,安不,寧丁,常7康健,当適,心熱,念残,意得,手6敵素,料無,暇,気元,派立,独孤,理無,的5目4直3確正,能可2要1険危,雑複,鮮新,麗0;奇,綺;必,重;!不;正,素;面真,駄;交社,力魅,均平;上,下,苦;正,異;大,親,適;安,完;大,見;けき,せ1ぜんあ,たんか,ねんざ,へ,盛;ざくふ,せ0;んし;もねかお,持金お;うょじ;す,て0んげ,好;うこゃし,くょりみ,す,んきいへ;うこ,ずし,や1ら0確,豊,静;めな,明,滑;ぎに,ざあ,賑,鮮;ょじい0ようゅじ;!せ;らき,れき,わいさ,嫌0幸;!大",
     "Conjunction": "true¦:!1:#$%&()*+-./<=>?@[]:れそ,うそ,もと,のそ,かし,すで,いな,たま,だた,ろこ,方一,たし,んほ,けだ,いと,らな,とた,のな;いかさやそ,うぽっい,え0Qおな,か0Nが0Kく0Hし0Gずらわかかもに,そこ0F+0E-,ち0Dつか,て07で05と01どZなほ,にUはPばIびHめたGもDゃAや8ら1り0れあ%,.とる0んめんは,上&,亦,但,又,否,尚,後&,/,至乃,面反;まつ;か5がな2<1な0乍し然;ぜな,ほ,#,=;!$,そ;し1れ0;そお,恐;(,然;),だ,#;い0たか,てしま;!$,ーそ;じ0りそ;!ん0;!ふ,ほ;(,そもそ,て1でYと0どれ>,のう?,#,尤;っも,#;けわ,しにW;!の;よお,及;え5へ4@,れ0;けな2す0;と0%;!だ;で,もさ;[,例,譬;いE[,例,譬;い3く0し*,ずま,+,ていつ,でY又,実,当本,或;し1らむし0;お,惜;も,若;るあ,或;え3くゃぎ,け2]Tび1み0%,らさ,#,故,時同と,次,逆;なち,因;@,並;だEまお;うSゆP;>,れ0;け),さ;*で,る0#;す1な0;$;!$,とだ;い0えうLこそ,],#,ろF=,/;つ,次;いで4さ,し2せ1っ0とりさ;?6が<,だ,よ,従,追;わあ,併;う0くか,そ;こ,そ;#;わなす,即;!も;らかだ;*,(,-,も,但,然;じ1ず0づ0;んかな;なお,同;)1だ,ゃじ,ろ0;こと;!$;て1.ど0ーゆて;!#;!っ;い,う0;&",
-    "Expression": "true¦!1:#$%&()*+-./<=>?@[:まあ,ーい,ただ,ゃー,もし,ハッ,モシ,馳走,ーン,しょ,うん,いた,なら,りゃ,いえ,きま,かん;あ0Vい0Tう0Qえ0Nお0Gきゃ0Fぎ0Cぐふ0Bげっ,こ06ご03さ01ざ#みろ,じゃ0UすZそX%いまWどRなNねぇ,はMひ&,ふLへIほHまG((,やFよAわ9ア7ウ6オヤスミ,ガ5キャ4コンニチワ,ゴメン,サヨナラ,デヘヘ,トホホ,))ハ,バカヤロー,ヒヒヒ,フ3メリークリスマス,**,ヤ2ヨロシク,ワ1南無,嗚呼,御0有難う;意,+0I;ァー,ーッ;ダー,ッター,レヤレ;ェ1ムフム;ッ,ー;-;ヒャー,-,～ン;ッ0ハハ,リガトウ;カンベー,プップ～;ぁZあ,っ,んわん,$;い3う2お,くも#,し1っ0ーし;こら2しゃ;っ,ゃ;こそ,し;.;ぁ,あ,れやれ;ぁ,あS;う,んと;え1ー0;え,っ;え,ッ,ー;/,ふふ,むふむ,ん,ーん;い,じめ8っ,てな,$;あ2む,るほど,ん0;てこった,と0;!#,もはや;に,んだ;う2っこい1れどれ,ー0;ぞ,も;!.;<し0ぞ,も;まして;!ッ;う0らそら,れ;!ですね,ね;い0まん,み0ん0;ません;ぁ,あ7てと,よ0らば;う=,=;きげんEくろうさん,ちそうFっつぁん,めん1苦労さ0+F;ま,ん;!くだGなG;ら3>2れこれ,ん0;にち0ばん0;は,わ;!ー;!ぁ;!っ;ゃ1ょ0;!い,ぎょ;あ,ふん;あ,ー;!い,ぉ,お,かえり4ぎ3そまつ2っ,つかれ様,は1めでとう,や0$,早う,疲れ2粗末2;!すみ3っ;よう;さま,様;&;!な0;さい;え1っ,ー0;っ,ッ;!い;/,ふ1わ,ん,ー0;む,ん;!っ,ふ;?,え?,%@す,や0ーえ;ぁ,あ,ー;ぁ,あ,<,[6@へん,っ5ら4り1れ0ーあ;!よあれよ,れ,ー;がと1ゃ0;!>;!う;!ッ,ー;![べー;!べ",
+    "Expression": "true¦!1:#$%&()*+-./<=>?@[:まあ,ーい,ただ,ゃー,もし,ハッ,モシ,馳走,ーン,しょ,うん,いた,なら,りゃ,いえ,きま,かん;あ0Wい0Uう0Rえ0Nお0Gきゃ0Fぎ0Cぐふ0Bげっ,こ06ご03さ01ざ#みろ,じゃ0VすZそX%いまWどRなNねぇ,はMひ&,ふLへIほHまG((,やFよAわ9ア7ウ6オヤスミ,ガ5キャ4コンニチワ,ゴメン,サヨナラ,デヘヘ,トホホ,))ハ,バカヤロー,ヒヒヒ,フ3メリークリスマス,**,ヤ2ヨロシク,ワ1南無,嗚呼,御0有難う;意,+0I;ァー,ーッ;ダー,ッター,レヤレ;ェ1ムフム;ッ,ー;-;ヒャー,-,～ン;ッ0ハハ,リガトウ;カンベー,プップ～;ぁZあ,っ,んわん,$;い3う2お,くも#,し1っ0ーし;こら2しゃ;っ,ゃ;こそ,し;.;ぁ,あ,れやれ;ぁ,あS;う,んと;え1ー0;え,っ;え,ッ,ー;/,ふふ,むふむ,ん,ーん;い,じめ8っ,てな,$;あ2む,るほど,ん0;てこった,と0;!#,もはや;に,んだ;う2っこい1れどれ,ー0;ぞ,も;!.;<し0ぞ,も;まして;!ッ;う0らそら,れ;!ですね,ね;い0まん,み0ん0;ません;ぁ,あ7てと,よ0らば;う=,=;きげんEくろうさん,ちそうFっつぁん,めん1苦労さ0+F;ま,ん;!くだGなG;ら3>2れこれ,ん0;にち0ばん0;は,わ;!ー;!ぁ;!っ;ゃ1ょ0;!い,ぎょ;あ,ふん;あ,ー;!い,ぉ,お,かえり4ぎ3そまつ2っ,つかれ様,は1めでとう,や0$,早う,疲れ2粗末2;!すみ3っ;よう;さま,様;&;!な0;さい;え2っ1ー0;っ0と,ッ;!と;!い;/,ふ1わ,ん,ー0;む,ん;!っ,ふ;?,え?,%@す,や0ーえ;ぁ,あ,ー;ぁ,あ,<,[6@へん,っ5のー,ら4り1れ0ーあ;!よあれよ,れ,ー;がと1ゃ0;!>;!う;!ッ,ー;![べー;!べ",
     "Value": "true¦〇,いつつ,ここのつ,とお,ななつ,ひとつ,ふたつ,み1む1や1よ1一0七0万,三0九0二0五0京,仟,伍,何,佰,億,兆,八0六0十,千,参,四0壱,弐,拾,捌,漆,玖,百,肆,萬,陸,零;!つ;っつ",
     "WeekDay": "true¦土0日0月0木0水0火0金0;曜日",
-    "Godan": "true¦:!1:#$%&():えか,ゃし,っ引,く無,なつ,い言;う0Fく0Bぐ08すVつTぬSぶPむKる0;あ,いま,う,#,おと,かIがHぎGくお,ぐな,けFこEさDざCしは,じBせあ,たわ,ち,つ,とAど9な8ねひ,の7は,ば6ふ,ぶか,へ,べ$,ほ,ぼの,ま5むね,め温,も4$っ3よ,わ1乗,仰,作,侍,偽,光,入,切,削,劣,参,取,叱,喋,回,困,在,塗,売,太,守,実,寄,帰,座,張0怒,戻,捻,掘,探,握,撮,散,断,曇,有,残,殴,治,消魂,減,渡,湿,滑,焦,登,直,眠,知,祈,祭,練,縋,縛,罵,耽,腐,至,茂,蘇,行流,被,要,覆,触,誇,語,誤,談冗,謝,譲,走,踊,蹴,返,送0G通,遣,遮,配,釣,降,限,陥,頼,飾,黙,齧;!%,威,見,頑;お,か0さ,す,つい,ま,変,終,関;!か;お,らい;く,ま;き,こ,じは,だ,つあ,と,固,始,広,強,暖,止,決,泊,閉,集,静,高;し,んが;!い,み;&,異,重;お,も;!お,ふ;か,ま,混;か,ご;く,だく,な,下,為;お,の,起;かい追,ふ;か,脂;し欲,(,ま,上,下,嫌,広,怖,愛可,曲,群,転;か,し,つ見,ひ,わ,儲,分,助,掛;う,か3こ,し2す1ぢち,つ,の0やな,よ,企,休,住,刻,励,包,含,噛,囲,好,富,恨,悩,憎,挟,掴,望,染馴,沈,涼,済,生,産,畳,痛,盗,眩,睨,積,組,縮,読,踏,込,進,霞,頼,飲;!こ,た;!す,や;悲,惜,楽,苦;!つ;か浮,けさ,こ1すむ,と,なま,よ,ら0ろこ,並,及,叫,呼,喜,学,忍,結,転,遊,運,選,飛;え,な;は,ろよ;し,死;う,た,だそ,ま,も,保,勝,建,待,打,持,立0経,育;!役,目;#,おBかAがさ,&,け,こ起,ご過,た9だ,つう,と落,なは,ば8ぼ滅,ま励,めし,や7ら6ろ降,倒,做見,写,出3刺,増,壊,外,崩,干,志,戻,押,探,残,殺,污,治,消,渡,熟,現,直,示,移,表2試,話,貸,越1足,返0逃見,通,隠,離,騙;!り繰;!%;!);!い1び0り取;呼,飛;思,言;ふ),凝,暮,枯,減,漏;ふ,冷,増,生;喜,飛蹴;わ,満;!め仄,や冷,乾,沸,溶,負;!な;せ1そ0(,よお,わさ,仰,剥,嗅,急,担,次,注,泳,稼,継,脱,防,騒;い,そ;か,ふ;い,お,がみ,き,ごう,さ,だ,つ2づ1な,ひ,ふ,ま,や,ら0るあ,乾,付気,傾,働,効,動,吹,咲,導,就,届,履,巻,引,弾,往,抜,抱,招,描,敷,書,歩,沸,泣,焼,着,砕,磨,空,突,続,置,聞,行,解,説口,輝,逝,開,響,頂,驚;たは,ひ;つ,基;!い思;い,か6がち,す,そさ,たう,だつて,な行,まし,もお,よ5ら4わ味,乞,争,会3伝手,伴,使,匂,合2吸,商,問,庇,従,思,憩,払,扱,拾,揃,救,構,歌,沿,洗,添,潤,狂,疑,祝,笑,縫,習1舞,補,襲,言,誘,請,貰,買,賄,迷,追,這,通,違0遣気,適,遭,酔,願,飼;!い食,間;!見;!き付,し話,に間,り知;!出;あ,な,も;か,ま;!つ,向",
-    "IrregularVerb": "true¦:る0;く,す,来,為",
-    "Ichidan": "true¦:denifednu,る0;い06え00きZぎYけSげRじPせMぜLちKてJで,に,ねIびHべEみ,めCりBれ1似0出,寝,居,得,来出,煮,着,経,見;!真;い,う,お8か7が6き,く5ぐす,ごよ,すわ,ず4そお,つ,な3ぬ,は,ふ2ほ,ま1も,わ0倒,優,入,切,別,取,呉,壊,売,崩,忘,恐,惚,慣,折,晴,暮,枯,汚,流,溢,漏,濡,現,疲,触,訪,逃,連,遅,隠,離;こ,らあ;う,生;!あ;!は;く,とお;!か;な,の;!つ,わ,分;!た;お,か,た,借,足,降;う,かた,がな,き,さ,し,じは,すす,せ,ださ,つあ,と0な,ほ,よつ,らきあ,わよ,冷,努,勤,占,固,埋,始,定,広,弱,強,慰,戒,攻,止,求,決,眺,締,舐,虐,褒,覚,認,諦,責,進,閉,集,高;!つ,み,も;か1た,の,ら0並,比,調,述,食;く,し,な;う,浮;あ,伸,帯,延,浴,滅,綻,詫,錆;!さか,ずた,兼,委,尋,束,訪,跳,重;あ,す,た,だそ,企,建,当,慌,捨,果,立,育;お,落;ま,交,混;かま,の,ま1み,や,よ,ら0乗,任,伏,寄,痩,臥,見,載;し,知;し苦,済;ん0信,命,存,応,恥,感,案,演,生,禁,論,講,転,通;か,し;あ,さ,つ,と,な,に,ま,ろひ,上,下,告,妨,広,投,挙,掲,曲,焦,逃,遂;あ,う,か4さ,つ3と,どと,ま,わ,付2儲,分,助,受1届,怠,抜,掛0明,溶,点,焼,生,続,老,解,負,避,長,開;!腰;!き引;!片;!い言,傷,見;!で,出;す,過;!お,で,尽,生,起,飽;!か4がんか,き,こ3ささ,しお,ぞか,た2は,ふ,ぼお,も,るふ,わく,与,伝,使,備,冷,加,増,変,抑,抱,拵,揃,換0支,教,数,替,構,消,燃,甘,生,答,考,蓄,見,覚,訴,越,迎,違間,鍛,震;!い言,り0着;乗,取;あ,こ,つ;!き,聞;か,つ,む;!報,強,悔,用,老",
+    "Godan": "true¦:!1:#$%&():えか,ゃし,っ引,く無,なつ,い言;う0Jく0Fぐ0CすZつXぬWぶTむOる0;あ,いま,う,#,おと,かMがLぎKくお,ぐな,けJこIさHざGしは,じFせあ,たわ,ち,つ,とEどDなCねひ,のBは,ばAふ,ぶか,へ,べ$,ほ,ぼの,ま9むね,め温,も8$っ7よ,わ5ク4ググ,ス3ズバ,ドョキ,パンテ,ビビ,ブ2ベス,ボサ,マハ,モ1乗,仰,作,侍,偽,光,入,切,削,劣,参,取,叱,喋,回,困,在,塗,売,太,守,実,寄,帰,座,張0怒,戻,捻,掘,探,握,撮,散,断,曇,有,残,殴,治,消魂,減,渡,湿,滑,焦,登,直,眠,知,祈,祭,練,縋,縛,罵,耽,腐,至,茂,蘇,行流,被,要,覆,触,誇,語,誤,談冗,謝,譲,走,踊,蹴,返,送0K通,遣,遮,配,釣,降,限,陥,頼,飾,黙,齧;!%,威,見,頑;ハ,メ;ダ,ラト;ィデ,ミ;ニパ,パ;お,か0さ,す,つい,ま,変,終,関;!か;お,らい;く,ま;き,こ,じは,だ,つあ,と,固,始,広,強,暖,止,決,泊,閉,集,静,高;し,んが;!い,み;!&,異,重;お,も;!お,ふ;か,ま,混;か,ご;く,だく,な,下,為;お,の,起;かい追,ふ;か,脂;し欲,(,ま,上,下,嫌,広,怖,愛可,曲,群,転;か,し,つ見,ひ,わ,儲,分,助,掛;う,か3こ,し2す1ぢち,つ,の0やな,よ,企,休,住,刻,励,包,含,噛,囲,好,富,恨,悩,憎,挟,掴,望,染馴,沈,涼,済,生,産,畳,痛,盗,眩,睨,積,組,縮,読,踏,込,進,霞,頼,飲;!こ,た;!す,や;悲,惜,楽,苦;!つ;か浮,けさ,こ1すむ,と,なま,よ,ら0ろこ,並,及,叫,呼,喜,学,忍,結,転,遊,運,選,飛;え,な;は,ろよ;し,死;う,た,だそ,ま,も,保,勝,建,待,打,持,立0経,育;!役,目;#,おBかAがさ,&,け,こ起,ご過,た9だ,つう,と落,なは,ば8ぼ滅,ま励,めし,や7ら6ろ降,倒,做見,写,出3刺,増,壊,外,崩,干,志,戻,押,探,残,殺,污,治,消,渡,熟,現,直,示,移,表2試,話,貸,越1足,返0逃見,通,隠,離,騙;!り繰;!%;!);!い1び0り取;呼,飛;思,言;ふ),凝,暮,枯,減,漏;ふ,冷,増,生;喜,飛蹴;わ,満;!め仄,や冷,乾,沸,溶,負;!な;せ1そ0(,よお,わさ,仰,剥,嗅,急,担,次,注,泳,稼,継,脱,防,騒;い,そ;か,ふ;い,お,がみ,き,ごう,さ,だ,つ2づ1な,ひ,ふ,ま,や,ら0るあ,乾,付気,傾,働,効,動,吹,咲,導,就,届,履,巻,引,弾,往,抜,抱,招,描,敷,書,歩,沸,泣,焼,着,砕,磨,空,突,続,置,聞,行,解,説口,輝,逝,開,響,頂,驚;たは,ひ;つ,基;!い思;い,か6がち,す,そさ,たう,だつて,な行,まし,もお,よ5ら4わ味,乞,争,会3伝手,伴,使,匂,合2吸,商,問,庇,従,思,憩,払,扱,拾,揃,救,構,歌,沿,洗,添,潤,狂,疑,祝,笑,縫,習1舞,補,襲,言,誘,請,貰,買,賄,迷,追,這,通,違0遣気,適,遭,酔,願,飼;!い食,間;!見;!き付,し話,に間,り知;!出;あ,な,も;か,ま;!つ,向",
+    "IrregularVerb": "true¦:る0;く,す0来,為;!反,察,対,属,愛,接,発,称,要,達,適,関",
+    "Ichidan": "true¦:denifednu,る0;い09え03き02ぎ01けVげUじSせPぜOちNてMで,に,ねLびKべHみ,めFりEれ3ケ2テモ,レ1似0出,寝,居,得,来出,煮,着,経,見;!真;キ,ズ,バ,ブ;イ,ウ,コ,ボ;い,う,お9か8が7き,く6ぐす,ごよ,し,すわ,ず5そお,つ,な4ぬ,は,ふ3ほ,ま2も,わ1倒,優,入0切,別,取,呉,壊,売,外,崩,忘,恐,惚,慣,折,揺,晴,暮,枯,汚,流,溢,漏,濡,現,疲,知,触,訪,逃,連,遅,隠,離;!け受;こ,らあ;う,生;!あ;!は;く,とお;!か;な,の;!つ,わ,分;!た;お,か,た,借,足,降;う,かた,がな,き,さ,し,じは,すす,せ,ださ,つあ,と0な,ほ,よつ,らきあ,わよ,冷,努,勤,占,固,埋,始,定,広,弱,強,慰,戒,攻,止,求,決,眺,締,舐,虐,褒,覚,認,諦,責,辞,進,閉,集,高;!つ,み,も;か1た,の,ら0並,比,調,述,食;く,し,な;う,浮;あ,伸,帯,延,浴,滅,綻,詫,錆;!さか,ずた,兼,委,尋,束,訪,跳,重;あ,す,た,だそ,企,建,当,慌,捨,果,立,育;お,落;ま,交,混;かま,の,ま1み,や,よ,ら0乗,任,伏,寄,痩,臥,見,載;し,知;し苦,済;ん0信,命,存,応,恥,感,案,演,生,禁,論,講,転,通;か,し;あ,さ,つ,と,な,に,ま,ろひ,上,下,告,妨,広,投,挙,掲,曲,焦,逃,遂;あ,う,か4さ,つ3と,どと,ま,わ,付2儲,分,助,受1届,怠,抜,掛0明,溶,点,焼,生,続,老,解,負,避,長,開;!腰;!き引;!片;!い言,傷,見;!で,出;す,過;!お,で,尽,生,起,飽;!か4がんか,き,こ3ささ,しお,ぞか,た2は,ふ,ぼお,も,るふ,わく,与,伝,使,備,冷,加,増,変,抑,抱,拵,揃,換0支,教,数,替,構,消,燃,甘,生,答,考,蓄,見,覚,訴,越,迎,違間,鍛,震;!い言,り0着;乗,取;あ,こ,つ;!き,聞;か,つ,む;!報,強,悔,用,老",
     "Determiner": "true¦:の0;あ,こ,そ",
     "CaseParticle": "true¦:が,で0と,に,へ,や,らか,りよ,を;!ま",
     "ConjunctiveParticle": "true¦け2し,た1つつ,て3ながら,の0ば;で,に;ら,り;ど,れど0;!も",
@@ -8965,7 +9082,7 @@ designate
     if (header.length !== 3 || tokens.length === 0 || tokens.length !== fragments.length ||
       new Set(tokens).size !== tokens.length || trie.nodes.length === 0 ||
       tokens.some((token) => token.length !== 1 || token.charCodeAt(0) < 33 ||
-        token.charCodeAt(0) > 126 || /[A-Za-z0-9,;!:|]/.test(token) ||
+        token.charCodeAt(0) > 126 || /[A-Z0-9,;!:|]/i.test(token) ||
         (trie.versioned && token === '\\')) ||
       fragments.some((text) => !text || /[A-Z0-9,;!:|¦]/.test(text))) {
       throw new SyntaxError('Invalid efrt packed data: fragment dictionary')
@@ -9561,6 +9678,27 @@ designate
   // `base` says which of the five 活用形 the remaining stem is.
   const suffixes$1 = [
     ['ませんでした', ['Verb', 'PastTense', 'Polite', 'Negative'], 'masu'],
+    // 食べたい inflects again, like an adjective
+    ['たくなかった', ['Verb', 'Desire', 'PastTense', 'Negative'], 'masu'],
+    ['たくない', ['Verb', 'Desire', 'PresentTense', 'Negative'], 'masu'],
+    ['たかった', ['Verb', 'Desire', 'PastTense'], 'masu'],
+    ['たくて', ['Verb', 'Desire', 'Gerund'], 'masu'],
+    ['たければ', ['Verb', 'Desire', 'ConditionalVerb'], 'masu'],
+    // spoken contractions - なければ → なきゃ,  てしまった → ちゃった,  ていた → てた
+    ['なくちゃ', ['Verb', 'ConditionalVerb', 'Negative'], 'neg'],
+    ['なきゃ', ['Verb', 'ConditionalVerb', 'Negative'], 'neg'],
+    ['ちゃった', ['Verb', 'PastTense'], 'ta'],
+    ['じゃった', ['Verb', 'PastTense'], 'ta'],
+    ['ちゃって', ['Verb', 'Gerund'], 'ta'],
+    ['じゃって', ['Verb', 'Gerund'], 'ta'],
+    ['ちゃう', ['Verb', 'PresentTense'], 'ta'],
+    ['じゃう', ['Verb', 'PresentTense'], 'ta'],
+    ['てます', ['Verb', 'Progressive', 'PresentTense', 'Polite'], 'te'],
+    ['でます', ['Verb', 'Progressive', 'PresentTense', 'Polite'], 'te'],
+    ['てない', ['Verb', 'Progressive', 'PresentTense', 'Negative'], 'te'],
+    ['でない', ['Verb', 'Progressive', 'PresentTense', 'Negative'], 'te'],
+    ['てた', ['Verb', 'Progressive', 'PastTense'], 'te'],
+    ['でた', ['Verb', 'Progressive', 'PastTense'], 'te'],
     ['なかったら', ['Verb', 'ConditionalVerb', 'Negative'], 'neg'],
     ['なければ', ['Verb', 'ConditionalVerb', 'Negative'], 'neg'],
     ['ましょう', ['Verb', 'Volitional', 'Polite'], 'masu'],
@@ -9595,6 +9733,8 @@ designate
     ['でる', ['Verb', 'Progressive', 'PresentTense'], 'te'],
     ['た', ['Verb', 'PastTense'], 'ta'],
     ['だ', ['Verb', 'PastTense'], 'ta'],
+    // 知らん, わからん - a spoken ない
+    ['ん', ['Verb', 'PresentTense', 'Negative'], 'neg', 'strict'],
     ['て', ['Verb', 'Gerund'], 'te'],
     ['で', ['Verb', 'Gerund'], 'te'],
     ['ば', ['Verb', 'ConditionalVerb'], 'cond'],
@@ -9650,8 +9790,30 @@ designate
         continue
       }
       const stem = str.slice(0, -suffix.length);
+      // plenty of nouns end in ん - みかん, やかん - so the stem has to be written in kanji
+      if (suffix === 'ん' && !/[一-龯]/.test(stem)) {
+        continue
+      }
       // 'た'/'だ'/'て'/'で' hang off the 音便 kana, which belongs to the stem
-      const candidates = toDict(stem, base);
+      let candidates = toDict(stem, base);
+      if (base === 'te' || base === 'ta') {
+        // …and that kana decides the voicing - 読んで and 泳いで, but 書いて and
+        // 待って.  「うんて」 is not a form of 産む
+        const voiced = /^[でだじ]/.test(suffix);
+        const onbin = stem[stem.length - 1];
+        if ((onbin === 'ん' && !voiced) || ((onbin === 'っ' || onbin === 'し') && voiced)) {
+          continue
+        }
+        if (onbin === 'い') {
+          const want = voiced ? 'ぐ' : 'く';
+          const godan = candidates.filter(c => c.endsWith(want));
+          // an ichidan stem can end in い too - 用いて
+          candidates = voiced ? godan : godan.concat(candidates.filter(c => c.endsWith('る')));
+        } else if (voiced && onbin !== 'ん') {
+          // an ichidan verb never voices - 食べて
+          continue
+        }
+      }
       if (candidates.length === 0) {
         continue
       }
@@ -9859,8 +10021,557 @@ designate
     // ---- irregular adnominals (連体詞) that look like adjectives but aren't ----
     '大きな': ['Adjective', 'Adnominal'],
     '小さな': ['Adjective', 'Adnominal'],
+    'おおきな': ['Adjective', 'Adnominal'],
+    'ちいさな': ['Adjective', 'Adnominal'],
     'おかしな': ['Adjective', 'Adnominal'],
     'いろんな': ['Adjective', 'Adnominal'],
+  };
+
+  const getWords = function (net) {
+    return Object.keys(net.hooks).filter(w => !w.startsWith('#') && !w.startsWith('%'))
+  };
+
+  const maybeMatch = function (doc, net) {
+    // must have *atleast* one of these words
+    const words = getWords(net);
+    if (words.length === 0) {
+      return doc
+    }
+    if (!doc._cache) {
+      doc.cache();
+    }
+    const cache = doc._cache;
+    // return sentences that have one of our needed words
+    return doc.filter((_m, i) => {
+      return words.some(str => cache[i].has(str))
+    })
+  };
+
+  // tokenize first, then only tag sentences required
+  const lazy = function (input, reg) {
+    let net = reg;
+    if (typeof reg === 'string') {
+      net = this.buildNet([{ match: reg }]);
+    }
+    const doc = this.tokenize(input);
+    const m = maybeMatch(doc, net);
+    if (m.found) {
+      m.compute(['index', 'tagger']);
+      return m.match(reg)
+    }
+    return doc.none()
+  };
+
+  var lazy$1 = {
+    lib: {
+      lazy,
+    },
+  };
+
+  // Preferred alias identifiers holding canonical tag names.
+  // NN is the umbrella noun tag; Sing is specifically singular.
+  const NN = 'Noun';
+  const Sing = 'Singular';
+  const Plur = 'Plural';
+  const Prop = 'ProperNoun';
+  const Pron = 'Pronoun';
+
+  const Adj = 'Adjective';
+  const Comp = 'Comparative';
+  const Adv = 'Adverb';
+  const Det = 'Determiner';
+
+  const Vb = 'Verb';
+  const Inf = 'Infinitive';
+  const Past = 'PastTense';
+  const Ger = 'Gerund';
+  const Pres = 'PresentTense';
+  const Fut = 'FutureTense';
+
+  const Cop = 'Copula';
+  const Phrasal = 'PhrasalVerb';
+  const Conj = 'Conjunction';
+  const Prep = 'Preposition';
+  const Expr = 'Expression';
+  const QW = 'QuestionWord';
+
+  const Pers = 'Person';
+  const Place = 'Place';
+  const Org = 'Organization';
+  const First = 'FirstName';
+  const Last = 'LastName';
+  const MaleName = 'MaleName';
+  const FemaleName = 'FemaleName';
+  const Uncountable = 'Uncountable';
+  const Country = 'Country';
+  const City = 'City';
+
+  const Val = 'Value';
+  const Card = 'Cardinal';
+  const Ord = 'Ordinal';
+  const TxtNum = 'TextValue';
+  const Numeric = 'NumericValue';
+  const RomanNumeral = 'RomanNumeral';
+  const Frac = 'Fraction';
+
+  const Date = 'Date';
+  const WeekDay = 'WeekDay';
+  const Year = 'Year';
+  const FinancialQuarter = 'FinancialQuarter';
+  const Season = 'Season';
+  const Time = 'Time';
+  const Timezone = 'Timezone';
+
+  const Connector = 'Connector';
+  const Abbr = 'Abbreviation';
+  const Acronym = 'Acronym';
+  const HashTag = 'HashTag';
+  const AtMention = 'AtMention';
+
+  const Emoji = 'Emoji';
+  const Emoticon = 'Emoticon';
+  const SlashedTerm = 'SlashedTerm';
+  const Email = 'Email';
+  const PhoneNumber = 'PhoneNumber';
+  const Url = 'Url';
+
+  const entity = [Pers, Place, Org];
+
+  var nouns$2 = {
+    Noun: {
+      aliases: [null, 'NN'],
+      not: [Vb, Adj, Adv, Val, Det],
+    },
+    Singular: {
+      aliases: [null, 'Sing', 'SG', 'NN1'],
+      is: NN,
+      not: [Plur, Uncountable],
+    },
+    // 'Canada'
+    ProperNoun: {
+      aliases: ['Prop', 'NNP', 'PROPN', 'NP0'],
+      is: NN,
+    },
+    Person: {
+      aliases: [null, 'Pers'],
+      is: Sing,
+      also: [Prop],
+      not: [Place, Org, Date],
+    },
+    FirstName: {
+      aliases: [null, 'First'],
+      is: Pers,
+    },
+    MaleName: {
+      is: First,
+      not: [FemaleName, Last],
+    },
+    FemaleName: {
+      is: First,
+      not: [MaleName, Last],
+    },
+    LastName: {
+      aliases: [null, 'Last'],
+      is: Pers,
+      not: [First],
+    },
+    // 'dr.'
+    Honorific: {
+      aliases: ['Hon'],
+      is: Pers,
+      not: [First, Last, Val],
+    },
+    Place: {
+      is: Sing,
+      not: [Pers, Org],
+    },
+    Country: {
+      is: Place,
+      also: [Prop],
+      not: [City],
+    },
+    City: {
+      is: Place,
+      also: [Prop],
+      not: [Country],
+    },
+    // 'california'
+    Region: {
+      is: Place,
+      also: [Prop],
+    },
+    Address: {
+      aliases: ['Addr'],
+      // is: 'Place',
+    },
+    Organization: {
+      aliases: ['Org'],
+      is: Prop,
+      not: [Pers, Place],
+    },
+    SportsTeam: {
+      aliases: [null, 'Team'],
+      is: Org,
+    },
+    School: {
+      is: Org,
+    },
+    Company: {
+      is: Org,
+    },
+    Plural: {
+      aliases: [null, 'Plur', 'NNS', 'PL', 'NN2'],
+      is: NN,
+      not: [Sing, Uncountable],
+    },
+    // 'gravity'
+    Uncountable: {
+      is: NN,
+    },
+    // 'it'
+    Pronoun: {
+      aliases: [null, 'Pron', 'PRP', 'PRON'],
+      is: NN,
+      not: entity,
+    },
+    // 'swimmer'
+    Actor: {
+      is: NN,
+      not: [Place, Org],
+    },
+    // walking
+    Activity: {
+      is: NN,
+      not: [Pers, Place],
+    },
+    // kilometres
+    Unit: {
+      is: NN,
+      not: entity,
+    },
+    // canadian
+    Demonym: {
+      aliases: [null, 'Dem'],
+      is: NN,
+      also: [Prop],
+      not: entity,
+    },
+    // [spencer's] hat
+    Possessive: {
+      aliases: ['Poss'],
+      is: NN,
+    },
+    // 'yourself'
+    Reflexive: {
+      aliases: [null, 'Refl'],
+      is: Pron,
+    },
+  };
+
+  var verbs$3 = {
+    Verb: {
+      aliases: ['Vb', 'V', 'VB'],
+      not: [NN, Adj, Adv, Val, Expr],
+    },
+    // 'he [walks]'
+    PresentTense: {
+      aliases: ['Pres', 'PRS'],
+      is: Vb,
+      not: [Past, Fut],
+    },
+    // 'will [walk]'
+    Infinitive: {
+      aliases: ['Inf', 'VVI'],
+      is: Pres,
+      not: [Ger],
+    },
+    // '[walk] now!'
+    Imperative: {
+      aliases: ['Imp'],
+      is: Vb,
+      not: [Past, Ger, Cop],
+    },
+    // walking
+    Gerund: {
+      aliases: ['Ger', 'VBG'],
+      is: Pres,
+      not: [Cop],
+    },
+    // walked
+    PastTense: {
+      aliases: ['Past', 'VBD', 'PST'],
+      is: Vb,
+      not: [Pres, Ger, Fut],
+    },
+    // will walk
+    FutureTense: {
+      aliases: ['Fut'],
+      is: Vb,
+      not: [Pres, Past],
+    },
+    // is/was
+    Copula: {
+      aliases: [null, 'Cop'],
+      is: Vb,
+    },
+    // '[could] walk'
+    Modal: {
+      aliases: [null, 'Mod', 'MD'],
+      is: Vb,
+      not: [Inf],
+    },
+    // 'awaken'
+    Participle: {
+      aliases: [null, 'VBN'],
+      is: Past,
+    },
+    // '[will have had] walked'
+    Auxiliary: {
+      aliases: ['Aux'],
+      is: Vb,
+      not: [Past, Pres, Ger, Conj],
+    },
+    // 'walk out'
+    PhrasalVerb: {
+      aliases: ['Phrasal', 'PhrV'],
+      is: Vb,
+    },
+    // 'walk [out]'
+    Particle: {
+      aliases: [null, 'RP'],
+      is: Phrasal,
+      not: [Past, Pres, Cop, Ger],
+    },
+    // 'walked by'
+    Passive: {
+      aliases: [null, 'Pass'],
+      is: Vb,
+    },
+  };
+
+  // Written format is independent of quantity types such as Fraction or Money.
+  var values$1 = {
+    Value: {
+      aliases: ['Val', 'Num'],
+      not: [Vb, Adj, Adv],
+    },
+    Ordinal: {
+      aliases: [null, 'Ord'],
+      is: Val,
+      not: [Card],
+    },
+    Cardinal: {
+      aliases: [null, 'Card', 'CD'],
+      is: Val,
+      not: [Ord],
+    },
+    Fraction: {
+      aliases: [null, 'Frac'],
+      is: Val,
+      not: [NN],
+    },
+    Multiple: {
+      aliases: [null, 'Mult'],
+      is: TxtNum,
+    },
+    RomanNumeral: {
+      aliases: [null, 'RomNum'],
+      is: Card,
+    },
+    TextValue: {
+      aliases: [null, 'TxtNum'],
+      is: Val,
+      not: [Numeric, RomanNumeral],
+    },
+    NumericValue: {
+      aliases: ['Numeric'],
+      is: Val,
+      not: [RomanNumeral],
+    },
+    Money: {
+      is: Card,
+    },
+    Percent: {
+      aliases: [null, 'Perc', 'Pct'],
+      is: Val,
+    },
+  };
+
+  // Calendar/clock components are distinct. Holiday and Duration describe spans
+  // that can overlap components or one another (for example, 'Christmas Day').
+  // Each exclusion pair is declared once; the tag compiler supplies reciprocity.
+  var dates$1 = {
+    Date: {
+      not: [Vb, Adv, Adj],
+    },
+    Month: {
+      is: Date,
+      also: [NN],
+      not: [WeekDay, Year, FinancialQuarter, Season, Time, Timezone],
+    },
+    WeekDay: {
+      is: Date,
+      also: [NN],
+      not: [Year, FinancialQuarter, Season, Time, Timezone],
+    },
+    Year: {
+      is: Date,
+      not: [RomanNumeral, FinancialQuarter, Season, Time, Timezone],
+    },
+    FinancialQuarter: {
+      is: Date,
+      aliases: [null, 'Quarter'],
+      not: [Frac, Season, Time, Timezone],
+    },
+    // 'easter'
+    Holiday: {
+      is: Date,
+      also: [NN],
+    },
+    // 'summer'
+    Season: {
+      is: Date,
+      not: [Time, Timezone],
+    },
+    Timezone: {
+      is: Date,
+      aliases: [null, 'Tz'],
+      also: [NN],
+      not: [Prop],
+    },
+    Time: {
+      is: Date,
+      not: [AtMention, Timezone],
+    },
+    // 'months'
+    Duration: {
+      aliases: [null, 'Dur'],
+      is: Date,
+      also: [NN],
+    },
+  };
+
+  const anything = [NN, Vb, Adj, Adv, Val, QW];
+
+  var misc$1 = {
+    Adjective: {
+      aliases: ['Adj', 'JJ', 'ADJ', 'AJ0'],
+      not: [NN, Vb, Adv, Val],
+    },
+    Comparable: {
+      is: Adj,
+    },
+    Comparative: {
+      aliases: [null, 'Comp', 'JJR', 'AJC'],
+      is: Adj,
+    },
+    Superlative: {
+      aliases: [null, 'Sup', 'JJS', 'AJS'],
+      is: Adj,
+      not: [Comp],
+    },
+    NumberRange: {
+      aliases: [null, 'NumRange'],
+    },
+    Adverb: {
+      aliases: ['Adv', 'RB', 'ADV'],
+      not: [NN, Vb, Adj, Val],
+    },
+
+    Determiner: {
+      aliases: ['Det', 'DT', 'DET'],
+      not: [NN, Vb, Adj, Adv, QW, Conj], //allow 'a' to be a Determiner/Value
+    },
+    Connector: {
+      not: [NN, Vb, Adj, Adv, QW, Det],
+    },
+    Conjunction: {
+      aliases: ['Conj', 'CC'],
+      is: Connector,
+      not: anything.concat([Prep]),
+    },
+    Preposition: {
+      aliases: ['Prep', 'IN', 'ADP'],
+      is: Connector,
+      not: [NN, Vb, Adj, Adv, QW, Det, Conj],
+    },
+    QuestionWord: {
+      aliases: [null, 'QW'],
+      not: [Det],
+    },
+    Currency: {
+      is: NN,
+    },
+    Expression: {
+      aliases: ['Expr'],
+      not: [NN, Adj, Vb, Adv],
+    },
+    Abbreviation: {
+      aliases: ['Abbr'],
+    },
+    Url: {
+      aliases: [null, 'URL'],
+      not: [HashTag, Vb, Adj, Val, SlashedTerm, Email, PhoneNumber, AtMention, Emoji, Emoticon],
+    },
+    PhoneNumber: {
+      not: [HashTag, Vb, Adj, Val, AtMention, Emoji, Emoticon],
+    },
+    HashTag: {},
+    AtMention: {
+      is: NN,
+      not: [HashTag, Emoji, Emoticon],
+    },
+    Emoji: {
+      not: [HashTag, Vb, Adj, Val, Emoticon],
+    },
+    Emoticon: {
+      not: [HashTag, Vb, Adj, Val, SlashedTerm],
+    },
+    SlashedTerm: {
+      not: [Emoticon, Url, Val]
+    },
+    Email: {
+      not: [HashTag, Vb, Adj, Val, PhoneNumber, AtMention, Emoji, Emoticon],
+    },
+    Acronym: {
+      not: [RomanNumeral, Pron, Date],
+    },
+    Negative: {
+      aliases: [null, 'Neg'],
+      not: [NN, Adj, Val, Expr],
+    },
+    Condition: {
+      is: Connector,
+      aliases: [null, 'Cond'],
+      not: [Vb, Adj, NN, Val],
+    },
+    // existential 'there'
+    There: {
+      aliases: [null, 'EX'],
+      not: [Vb, Adj, NN, Val, Conj, Prep],
+    },
+    // 'co-wrote'
+    Prefix: {
+      not: [Abbr, Acronym, Prop],
+    },
+    // hard-nosed, bone-headed
+    Hyphenated: {},
+  };
+
+  const allTags = { ...nouns$2, ...verbs$3, ...values$1, ...dates$1, ...misc$1 };
+
+  // Generated by scripts/pack/index.js; see data/README.md for source files.
+  var properNouns = {
+    "ProperNoun": "true¦aIbDc8dalhousHe7f5gosford,h4kirby,landsdowne,m2nis,r1s0wembF;herwood,paldiB;iel,othwe1;cgi0ercedes,issy;ll;intBudsB;airview,lorence,ra0;mpt9nco;lmo,uro;a1h0;arlt6es5risti;rl0talina;et4i0;ng;arb3e0;et1nt0rke0;ley;on;ie;bid,jax",
+    "Organization": "true¦0:4Q;1:3Z;a3Vb3Dc2Md2Fe2Af25g1Yh1Ri1Nj1Lk1Jl1Gm13n0Ro0Op0Equ0Dr04sStIuDvAw4xiaomi,y2;amaha,mca,ou2wca;gov,tube;a5e3iki2orld trade organization;leaRpedia;lls fargo,st2;field,inghouse;l2rner bros;greens,l street journal,m1C;an halPerizon,isa,o2;dafone,l2;kswagNvo;b5kip,n3ps,s2;a today,ps;esco,i2;lever,ted nations;er,s; mobile,aco beTd bQe8gi fridays,he 4im hortons,mz,o2witter;shiba,y2;ota,s r us;b3carpen3Mdaily ma1holli0s2who;mashing pumpkins,uprem0;ea2lack eyed peas,yrds;ch boys,tl0;l3n3Us2xas instruments;co,la m1F;efonica,us;aCcBe8iemens,mirnoff,np,o6p5quare0Dt2ubaru;a2eer02;rbuc2to1;ks;eci2Cice gir5;ny,undgard2;en;a3x pisto2;ls;g1Wrs;hool1Sientology;feway,insburys,lesforce,msung;adiohead,b9e5o2yanair;man empire,yal 2;b2dutch she5;ank;a4d 2max,vlon;bu2c2Bhot chili peppers,lobster;ll;ders digest,l madrid;c,s;antas,iznos;a9bs,e6fizer,hilip5i4r2;emier 2udential;leagTo1;nk floyd,zza hut; morrCs;psi3tro2ugeot;bras,china,nas;!co;lantir,n2ypal; 3asonic,da2Q;ld navy,pec,range juli3xf2;am;us;aAb9e8fl,h7i6o2sa,vid5wa;k4minat3tre dame,vart2;is;ing1F;ia;ke,ntendo,ssan,vV;l,s;c,stle,tflix,wsweek;a,c;ndos,s3t2;o,west;a,car,daq;aDeAi7lb,o4tv,y2;spa2;ce;b1nsanto,ody blu0t2;ley cr2or0T;ue;c3t2;as,subisM;helin,rosoft;dica3rcedes benz,talli2;ca;id,re;cs milk,ttel,zda;a presse,e2g,ittle caesars; oreal,novo,x2;is,mark,us;atv,fc,kk,lm,m2odak;art;iffy lube,oy division,pmorgan2sa;! chase;bm,hop,k4n2tv;g,te2;l,rpol;ea;a7e6i4o2sbc,yundai;me dep2nda;ot;tac2zbollah;hi;althYwlett pack1V;lliburton,sbro;eneral 6hq,ithub,l5mb,o2reen day,ucci;ldman sachs,o2;dye2gle;ar;axo smith kline,encoZ;electric,m2;otors;a5bi,c barcelo4da,edex,i3leetwood mac,o2rito lay;rd,xcon;at,fa,restone;na;cebook,nnie mae;bay,sa,u5x2;ecutiveYxon2; m2m2;ob1;!rosceptics;aimler,e6isney,o5u2;nkin donu3pont,ran dur2;an;ts;j,w jon0;a,f lepp17ll,peche mode,r spiegel,stiny's chi2;ld;aObc,entrMhIiGloudflaFnn,o4r2;aigsli8eedence clearwater reviv2ossra1;al;cAinba9l7m3n2ors,stco;ferenceJgressionI;ca4merce3p2;aq; bo0Y;st;dplVg2;ate;se;a c2o chanT;ola;re;a,sco2tigroup;! systems;ev3i2;ck fil a,na daily;r2y;on;al2; committee;d3pital o2rls jr;ne;bury,ill2;ac;aFbc,eCfAl6mw,ni,o2p,rexiteeV;ei4mbardiJston 2;glo2pizza;be;ng;o3ue c2;roW;ckbuster video,omingda2;le; g2g2;oodriM;cht3e ge0rkshire hathaw2;ay;el;cardi,idu,nana republ4s2xt6y6;f,kin robbi2;ns;ic;bYcUdidTerosmith,iSlLmFnheuser busEol,ppleBr7s5u4v3y2;er;is,on;di,todesk;hland o1sociated F;il;b4g3m2;co;os;ys; compu2be0;te2;rs;ch;c,d,erican4t2;!r2;ak; ex2;pre2;ss; 6catel3ta2;ir;! lu2;ce2;nt;jazeera,qae2;da;g,rbnb;as;/dc,ademy of scienc0er,tivision2;! blizz2;ard;es;ba",
+    "City": "true¦0:75;1:62;2:6H;3:6K;4:5T;5:5M;a6Ab55c4Kd4Ae46f3Yg3Jh3Bi33j2Yk2Gl24m1Nn1Do1Ap0Xq0Vr0Ps06tSuRvMwExiCyAz6;a8h6ibo,urich;a6e6ongsh0;ng3J;greb,nzibar;ang2e6okohama,unfu;katerin3Jrev0;a6n0R;m5n;arsCeBi7roclCu6;h0xi,zhou;c8n6;d6nipeg,terth4;hoek,sor;hita,klow;l65xford;aw;a9e7i6ladivostok,olgograd;en3lnius;nice,r6;o3sailles;lencia,ncouver,r3ughn;lan bator,rumqi,trecht;aGbilisi,eFheEiCoAr8u6;lsa,nis,r6;in,ku;i6ondh64;este,poli;kyo,msk,ronto,ulo6;n,uT;an6jua3l2Vmisoara,ra3;jin,shui; hague,ssaloniki;gucigalpa,hr0l aviv;briz,i7llinn,mpere,ng6rtu,shk2T;ier,sh0;an,chu1n0pei,yu0;aFeEh9kopje,oweto,t8u6;ra6zhou;baya,t;aten is57ockholm,rasbourg,uttgart;an9e7i6;jiazhua1llo1mla,y0;f52n6;ya1zh5;ghai,tou;attle,oul,v46;cramento,int DlCn6o paulo,pporo,rajevo; 8aa,t6;a 6o domingo;a3fe,m1O;antonio,diego,francisco,j6pedro,salvador;o6u0;se;em,t lake city,z27;louis,peters26;aAe9i7o6;me,stov,t5B;ga,o6yadh;! de janeiro;cife,ims,nnes,ykjavik;bat,ip4leigh,nchi,walpindi;ingdao,u6;ez2ito;aGeFhEiDoAr8u7yong6;ya1;ebla,ya1;a6etoria;gue,to;rt6zn0; 6land,o;au prince,elizabeth,said;ls5raeus,tts28;iladelphia,nom penh,oenix;ki1tah tikva;dua,lerZnaji,ris,t6;na,ras;ak46dessa,msk,r7s6ttawa;aka,lo;an,dos;a8ew6ingbo,ovosibirsk,yc; 6castle;delhi,orleans,taipei;g9irobi,n6ples,shv35tchez,v0;ch7ji1t6;es,o1;a1o1;a7o6p4;ya;no,saki;aFeDiAo7u6;mbai,nich,scat;gadishu,nt7s6;cow,ul;evideo,pellier,real;ami,l7nsk,s6;kolc,sissauga;an,waukee;cca,d6lbourne,mphis,ndoza,ssi3;an,ellin,i3;cau,drBkassar,lAn9r6shhad;aca7ib6rakesh,se2N;or;ibo,y;aus,chGdalay,ila;mo;id;aEeBi9o7u6vUy2;anNcknow,dhia3;n6s angeles;d2g beach;brev2Dege,ma6nz,sb2verpool;!ssol; mans,i6;c6pzig;ester; p7g6hore,n0Es vegas,usanne;os;az,lata;aJharHiDlaipeCoArakow,u8y6;iv,o6;to;ala lump4n6;mi1sh0;hima,lkata,pavog4si6wlo2;ce;da;ev,n7r6;kuk,ov;gst2sha6;sa;k6toum;iv;bIdu3llakurichi,mpala,n7ohsiu1ra6unas,waguchi;chi,j;d6o,p4;ahar,y;a8e7i6ohannesW;lin,n0;ddah,rusalem;ip4k6;arta;bad0mphal,nBrkutVs8taYz6;mir,tapala6;pa;fah0l7tanb6;ul;am30i2I;che2d6;ianap2Nore;aBe8o6yder2X; chi mi6ms,nolulu;nh;f7lsin6rakli2;ki;ei;ifa,lifax,mDn6rbin,va3;g9nover,oi;aGdanFenEhDiQlasgCoAraz,u6;a6jrat;dal7ng6yaquil;zhou;ajara,upe;ld coast,then6;burg;ow;ent;eva,oa;sk;lw8n6za;dhi6gtok;nagar;ay;aisal2Aes,o9r7ukuya6;ma;ankfu6esno;rt;rt6sh0; wor7ale6;za;th;d6indhov5l paso,ss5;in6mont2;bur6;gh;aCe9haka,isp4o8resd5u6;b6esseldorf,nkirk,rb0shanbe;ai,lin;ha,nggu0rtmund;hradTl7nv6troit;er;hi;donghJe7kar,l6mascus,r es salaam,ugavpiZ;i0lV;gu,je2;aKebu,hBleve0Wo6raiova,uritiba;lo8n7penhag5r6;doba,k;akLst0W;gVm6;bo;aCen9i7ongqi1ristchur6;ch;ang m8ca6ttago1;go;g7n6;ai;du,zho1;ng6ttogram;ch9sha,zhou;gliari,iAlga9mayenKn7pe town,r6tanP;acDdiff;berra,c6;un;ry;ro;aXeOhLirmingham,oKrAu6;chareUdapeUenos air8r6s0tu0;g6sa;as;es;aAis7usse6;ls;ba7t6;ol;ne;sil9tisla8zzav6;il6;le;va;ia;gota,st2;op7ubaneshw6;ar;al;iDlAng9r6;g5l6n;in;en;aluru,hazi;fa7grade,o horizon6;te;st;ji1rut;ghdad,kGnAot9r8s7yan n4;ur;el,rah;celo3i,ranquilla;ou;du1g7ja lu6;ka;alo7k6;ok;re;ng;ers6u;field;a06b03ccra,ddis ababa,gartala,hmedYizawl,lTmQnIqaba,rFsCt8uck6;la6;nd;he8l6;an6;ta;ns;h6unci2;dod,gab6;at;li6;ngt2;on;a9c6kaPtwerp;hora7o3;na;ge;h8p6;ol6;is;eim;aravati,m0s6;terd6;am; 8buquerq7eppo,giers,ma6;ty;ue;basrah al qadim6mawsil al jadid6;ah;ab6;ad;la;ba;ra;idj0u dha6;bi;an;lbo7rh6;us;rg",
+    "Place": "true¦0:4Y;1:50;2:4A;3:4H;4:3O;5:30;6:4Q;a4Mb3Oc31d2Oe2Ef2Cg22h1Qi1Mjapa2Sk1Il19m0Xn0Po0Lp0Br07sVtPuNvLw9y7;a7ork,yz;kutsk,ngtze;aFeEhitDiBo7upatki,ycombe;king,o7;d7l1I;b3Xs7;i4tock;c0UllowbroEn7;c2Ygh2;by,church;ed0ntw3Os2A;ke8r40t7;erf1f1; is0If43;auxhall,irgin is0Lost7;ok;laanbaatar,pto7xb3M;n,wn;aBeotihuacan,h9ive4Go8ruro,sarskoe selo,u7;lum,zigoot;nto,rquay,tt2S;am3e 7orn3N;bronx,hamptons;hiti,j mahal,u1V;aHcotts bluff,eFfo,hEoCpringBt9u7yd2O;dbury,ez,n7;der05set3K;aff1ock2Vr7;atf1oud;hill,w5;ho,uth7; 1Qam27wold;erbroKopping1G;a7ine;f30t0;int lawrence riv6khalin;ayleigh,ed9i7oc26;chmond,o gran4ver7;bend,fr0Esi4; sea,cliffe,hill;aDeAhx,i7ompeii,utn2;c8ne7tcairn; 2Wc0M;kering,t0;k,lh2mbr8n7rth;n1Pzance;oke;cif3Gpahanaumokuakea,r7;k7then0;si4w5;ak9ld t2Jr8x7;f1ley;ange county,f1inoco;mZw5;eAile,o7;r7tt2V;th7wich; 10am1H;gev,uschwanstein,w7; eng8a7h2markKport;rk;land;aAco,e8i7uc;dt26ll17;adow7kong;lands;chu picchu,gadan,iBlAn9ple8r7;kh2; 1Kw5;hattan,sf2J;ibu,t0vern;dstone,n st7;!re7;et;aBeAgw,hr,i7owlSynd06;n7ttle italy;coln memori7dley;al;asi4w3;kefr9mbeth,n7;ca2Mg7sing;f1ley,t0;ont;azan kremlin,e9itchen6o8rasnoyar7ul;sk;re0Xsrae;ns0Ks1X;ax,lf1n8ps7;wiP;d7glew5verness;ian2Aochina;aFeDi8kg,nd,ov7unti2J;d,enweep;gh8llc7;reN;bury,l7;and7;!s;r7yw5;ef1tf1;libu26mp8r7stings;f1lem,row;stead,t0;aFodavari,r7uelph;avenCe7imsW;at Aen7; 8f1Iwi7;ch;acr3valley;britain,lak3;hur7;st;ng3y village;airhavKinancial7ra; district;aCgliBnf19ppiAu9ver8x7;et6f1;glad3t0;rope,st0;ng;nt0;rls1Ms7;t 7;e7si4;nd;aEeCfw,igBo9ryd8u7xb;mfri3nstable,rh2tt0;en;nca1ArcMv6w7;nt0C;by;nh2r7vonport;ry;nuAr7;l8t7;f1moor;ingt0;be;aNdg,eLgk,hElDo7royd0;l8m7rnwall;pt0;c9lingw5osse7;um;ood;he0U;earwat6t;aBel9i7uuk;chen itza,mney rock,n7ricahua;atT;m0Zt7;enh2;mor7rlottetQth2;ro;dar 7ntervilB;grove;ldBmAr7versh2;lis8rizo pla7;in;le;bNpbellf1;weT;a01eQingley,kk,lackOoNr7uckX;aIiCo7;ckt0ok7wns cany0;lyn,s7;i4to7;ne;de;dge8gh7;am,t0;n8t7;own;or7;th;ceb8m7;lPpt0;rid7;ge;ardwalk,lt0;bu7pool,waA;rn;aconsfFdf1lCrAverly9x7;hi7;ll; hills;wi7;ck; air,l7;ingh2;am;ie7;ld;ltimore,rnsl8tters7;ea;ey;bMct0driadic,frica,ginKlHmericas,nBrcAs9tl8ylePzor3;es;!antA;hcroft,ia; de triomphe,t8;adyr,caAdov6tarct7;ic7; oce7;an;st6;er;be8dersh7hambra,list0;ot;rt0;cou7;rt;bot9i7;ngd0;on;sf1;ord",
+    "Region": "true¦0:2J;1:2G;2:2P;3:2A;a2Nb2Ac1Wd1Res1Qf1Og1Jh1Fi1Aj16k11l0Ym0Nn07o05pYqUrRsJtEuBverAw6y4zacatecas;akut0ork3u4;cat1kon;a5est 4isconsin,yoming;bengal,virgin0;rwick3shington4;! dc;acruz,mont;dmurt0t4;ah,tar4; 2Ka0X;a6e5laxcala,ripura,u4;scaDva;langa2nnessee,xas;basco,m4smOtar24;aulipas,il nadu;a8elangor,i6o5taf11u4ylhet;ffXrrey,s19;me1Bnora,uth V;ber0c4kkim,naloa;hu1ily;n5rawak,skatchew1xo4;ny; luis potosi,ta catari2;a4hode i9;j4ngpur;asth1shahi;inghai,u4;e4intana roo;bec,en4retaro;sl0E;a8e4unjab;i,n5r4;ak,nambuco;ang,nsylv4;an0;hang,ra4;!na;axaca,disha,h4klahoma,ntar4reg7ss0Ax0F;io;aIeBo6u4;evo le4navut;on;r4tt15va scot0;f6mandy,th4; 4ampton3;caroli2dakota;olk;braska,vada,w4; 6foundland4;! and labrad4;or;brunswick,hamp3jers5mexiTyork4;! state;ey;galPyarit;aAeghalaya,i6o4;nta2r4;dov0elos;ch6dlanDn5ss4zoram;issippi,ouri;as geraPnesota;ig1oac1;dhy12harashtra,ine,lacca,ni5r4ssachusetts;anhao,i el,ylG;p4toba;ur;anca3e4incoln3ouisI;e4iR;ds;a6e5h4omi;aka06ul2;dah,lant1ntucky,rala;bardino,lmyk0nsas,r4;achay,el0nataka;alis6har4iangxi;kh4;and;co;daho,llino7n4owa;d5gush4;et0;ia2;is;a6ert5i4un1;dalFm0D;ford3;mp3rya2waii;ansu,eorg0lou7oa,u4;an4izhou,jarat;ajuato,gdo4;ng;cester3;lori4uji1;da;sex;ageUe7o5uran4;go;rs4;et;lawaMrby3;aFeaEh9o4rimea,umbr0;ahui7l6nnectic5rsi4ventry;ca;ut;ima,orado;la;e5hattisgarh,i4uvash0;apRhuahua;chn5rke4;ss0;ya;ra;lGm4;bridge3peche;a9ihar,r8u4;ck4ryat0;ingham3;shi4;re;emen,itish columb0;h0ja cal8lk7s4v7;hkorto4que;st1;an;ar0;iforn0;ia;dygHguascalientes,lBndhr9r5ss4;am;izo2kans5un4;achal 7;as;na;a 4;pradesh;a6ber5t4;ai;ta;ba5s4;ka;ma;ea",
+    "FemaleName": "true¦0:I4;1:I8;2:HG;3:HY;4:HH;5:HL;6:IL;7:IP;8:G8;9:IH;A:G1;B:GZ;C:HQ;D:IE;E:AF;F:HU;G:H1;aFSbEOcCVdC4eARfA9g9Kh92i8Sj7Pk6Rl5Cm3Sn39o36p2Uqu2Tr22s11t0Bu09vZwSxi30yOzH;aLeIineb,oHsof4;e3Df4la,ra;h2iKlIna,ynH;ab,ep;da,ma;da,h2iHra;nab;aJeIing,olACu0vH;et8onCT;le0sen4;el,gmur,n,s89;aMendD6hiCNiH;lJnH;if3TniHo0;e,f3S;helmi0lHma;a,ow;ka0nB;aNeKiHusa5;ck7JkIl8oleAviH;anEenI4;ky,toriAT;da,lma,rHs0;a,nHonica;a,ice;leHnesG9;nHLrH;i1y;g9rHs7;su5te;aXeThQiMoKrHu5y2;acI4iHudy;c4na,sH;hEta;nHr0F;iEya;aJffany,nHs7;a,gtiH;ng;!nEUra;aIeHomasi0;a,lma,o7Pres1;l4ndolwethu;gan,o7NrIssH;!a,ie;eHi,ri6;sa,za;bOlMmKnIrHs7tia0wa0;a7Gyn;iHya;a,ka,s7;arEe2iHm6Nra;!ka;a,iH;a,t7;at7it7;a0Bcarlett,e07hViSkye,neza0oQri,tNuIyH;bil,lvi1;ha,niAsIzH;an39et8ie,y;anHi6;!a,e,nH;aCe;aIeH;fan3l4Wphan5U;cH6r5;fi9KnHphi1;d2ia,ja,ya;er2lv4mon1nIobhan,tH;a,i;dy;aMeIirHo0y5;a,lCU;ba,e0i5lJrH;iHr60yl;!dan;ia,lD7;imaa,ki2nJrIu0w0yH;la,na;i,le9on,ron,yn;aIda,ia,nHon;a,on;!ya;lJrIvH;da,inj;e0ife;en1i0ma;anvi,bLd57har,iBkKlJmInd2rHs7vannaC;aCi0;ant7i2;lCYma,ome;ineh,u2;in1ri0;a03eYhWiToHuthCW;bRcQl7XnPsJwIxH;anAEie,y;an,e0;aIeHie,lD;ann6ll1marCQtA;!lHnn1;iHyn;e,nH;a,dE;da,i,na;hel5Rio;bin,erAyn;a,cIkHmas,nEta,ya;ki,o;h8Bki;ea,iannon,oH;da,n1F;an0bIemEgi0i0nHta,y0;a7Oee;a,eH;cHkaC;a,ca;chIe,i0mo0nHquel,y0;di,ia;ael,elHiB;!e,le;een3ia0;aOeNhKia,oIrH;iscil3Audence;lHrt4;i0ly;iloIoebe,ylH;is,lis;me0;ggy,nelope,r5t2;ige,m0Nn59o5rvati,tIulH;a,et8in1;ricHt4F;a,e,ia;ctav4deIfCCksa0lHphCCumou;a,ga,iv4;l4t8;aTeRiLoIurHy5;!ay,ul;a,eIor,rHur;aCeFma;ll1mi;aLcJharika,kIlaHna,s7ta;!y;a,iDBki;hoGk9HolH;a,e4G;!mh;hir,lHna,rissa;!a,lBD;dLima,nKomi6rges,tH;aHhal3;lHs7;i1ya;cy,et8;e9iECya;a08ckenz3e00iMoJuriel,yH;a,rH;a,iMna,tG;i2llB2nH;a,iH;ca,ka,que;a,cSdori,kaRlMmi,nKrHtzi;aIiH;am;!nB;dy,eHh,n3;nhGrva;aKdJe0ica,lH;iHy;cent,e;red;!gros;!e5;ae5hH;ae5el3T;agan,gNi,lKrH;edith,iIon,yH;em,l;em,ssa;an3iHlisa;nHsBY;a,da;!an,han;b07cADd05e,g03ha,i02ja,l00nZrLsoumeh,tKuIvis,xB0yHz3;bell,ra,soun;d6rH;a,eF;h82ild1t3;a,cTgPiKjor3l7Gn3s7tJwa,yH;!aHbeth,ja9lou;m,nB0;a,ha,in1;!aJbel,eIja,lDna,sHtza;!a,ol,sa;!l1A;!h,m,nH;!a,e,n1;arJeIie,oHr3Yueri8;!t;!ry;et3Wi36;el4Li6Zy;dy,on,ue5;ak,en,iHlory;a,ka,nB;a,re,s3te;daHg3;!len1;alDd3elHge,ison,on0;ei9in1yn;el,le;a0Me0BiWoQuLyH;d4la,nH;!a,dIe2KnHsey;!a,e2J;a,sey;ann,cJel0Ois1lIna,pHz;e,iA;a,u;iHy;a2Oe,ja,l2JnB;is,l1QrItt1HuH;el5is1;aJeIi6na,rH;a9Vi6;lei,n1tA;!in1;aTbb95dSepa,lNnKsJvIzH;!a,beth,et8z3;!ia;a,et8;!a,dH;a,sHy;ay,ey,i,y;a,iJja,lH;iHy;a9Qe;!aH;!nE;ia,ya;!nH;!a,ne;aPda,e0iNjYla,nMoKsJtHx8Ry5;iHt3;c4t4;edi,lC6;la,nHra;a,ie,o2;a,or1;a,gh,laH;!ni;!h,nH;a,d2e,n5K;cOdon0iNkes7mija,na,rMtJurIvHxmi,y5;ern1in4;a,e4Zie,yn;as7iIoH;nya,ya;fa,s7;a,is9R;a,la;ey,ie,y;a01eWhaViNlea,oMrJyH;lHra;a,ee,ie;istHy67;a,en,iHy1E;!e,n55;nul,ri,urtney;aNerMley,mJrHzzy;a,stH;en,in;!berlH;eHi,y;e,y;a,stF;!na,ra;dij1w5;el7LiKlJnIrH;a,i,ri;d2na,za;ey,i,lB6s3y;ra,s7;cey,diatou,ede,iSlQmPrNss6EtKviAyH;!e,lH;a,eH;e,igh;!a68eIhHi4LlDri0y;ar83er83ie,leFrAVy;!lyn89ri0;a,en,iHl5Poli0yn;!ma,nEssa;a5il1;eigh,i,lH;e,ie;a,tl6F;a0AeZiWoOuH;anMdLlHst7U;es,iH;a88eHssa;!n9tH;!a,te;ith,y;a,iA;!anNcelDdMelGhan7HleLni,sIva0yH;a,ce;eHie;fHlDph7K;a,in1;en,n1;i6y;!a,e,n3X;lHng;!ian,lH;!ian;anNle0nKrJsH;ica,sH;!e,ica;i,ri;!a,elGifer,nH;a,et8iHy;!e,fer;a,eJiInH;a,eIiH;e,n1;!t8;cMda,mi,nIque27sminEvie2y9zH;min6;a6eIiH;ce,e,n1s;!lHssa,t0A;e,le;inIk68lDquelH;in1yn;da,ta;da,lPmOnNo0rMsIvaHwo0;!na;aIiHla,obel;do2;belHdo2;!a,e,l34;ati,en1i0ma;di2es,grid;a9elBoge9;a,e9ia0o0se;aQeNiIoHyacinth;da,ll3rtense;lImaH;ri;aIdHlaI;a,egard;ry;ather,iIlHnrietArmi9ster;en2Rga,mi;di;biba,iley,lNnMrJsnItHwa,yley;ice,t3;aa;iHmony,ri4Z;etH;!te;aCnaC;a,ey,l3;a01eViQlOoNrKunJwH;enHyneth;!dolD;ay,el;acieIetHiselB;a,chF;!la;ld1Aogoosh;adys,enHor4ynis;a,da,na;aKgi,lIna,ov85selHta;a,e,le;da,liH;an;!n0;mLnJorgIrH;ald5Ki,m3Btrud6;et8i4U;a,eHna;sis,vieve;ma;bHle,rnet,yG;iIrielH;a,l1;!ja;aTeQiPlorOoz4rH;anJeIiH;da,eB;da,ja;!cH;esIiHoise;n1sca;!ca;a,enc4;en,o0;lIn0rnH;anB;ec4ic4;nArKtHy6;emIiHma,oumaA;ha,ma,n;eh;ah,iBrah,za0;crin,d0Qevi,ileFk0Ol07mXnid,rUsOtNuMvHwa;aKelIiH;!e,ta;inEyn;!a;!ngel4O;geni1nice;hel,ien9ta;mLperanKtH;eIhHrel5;er;l2Zr6;za;a,eralB;iHma,ne4Eyn;cHka,n;a,ka;aPeOiLmH;aIeHie,y;li9;!li9nuH;elG;lHn1;e6iHy;a,e,ja;ly,rald;!nue5;aWeUiNlMma,no2oKsJvH;a,iH;na,ra;a,ie;iHuiH;se;a,en,ie,y;a0c4da,e,f,nMsJzaH;!betHveA;e,h;aHe,ka;!beH;th;!a,or;anor,nH;!a,i;!in1na;ate1Pta;vi;eIiHna,wi0;e,th;l,n;aYeMiLjeneKoH;lores,minique,n39rHtt3;a,eFis,la,othHthy;ea,y;ba;an09naCon9ya;anQbPde,eOiMlJmetr4nHsiree;a,iH;ce,se;a,iIla,orHphi9;es,is;a,lah;dHrdH;re;!dee,na;!b2EoraCraC;a,d2nH;!a,e;hl4i0lal,mNnLphn1rIvi1VyH;le,na;a,by,cIia,lH;a,en1;ey,ie;a,et8iH;!ca,el19ka;arHia;is;a0Qe0Mh04i02lUoJristIynH;di,th4;al,i0;lPnMrIurH;tn1C;aJd2IiHn2Iri9;!nH;a,e,n1;!l3;cepcion,n3sH;tanHuelo;ce,za;eHleF;en,t8;aJeoIotH;ilde;!pat2;ir6rJudH;et8iH;a,ne;a,e,iH;ce,sY;a2er2ndH;i,y;aQeNloe,rH;isJyH;stH;al;sy,tH;a1Men,iHy;an1e,n1;lseIrH;!i6yl;a,y;nMrH;isKlImH;ai9;a,eHot8;n1t8;!sa;d2elGtH;al,elG;cIlH;es8i41;el4ilH;e,ia,y;itlYlXmilWndVrMsKtHy5;aIeIhHri0;er1DleFrDy;ri0;a32sH;a31ie;a,iOlLmeJolIrH;ie,ol;!e,in1yn;lHn;!a,la;a,eIie,otHy;a,ta;ne,y;na,ssa;ace,ice;a,e,l1;isAl3;in,yn;arb0Je02iZlXoUrH;andi6eRiJoIyH;an0nn;nwDoke;an3BdgMgiLtH;ney,tH;!aInH;ey,i,y;ny;d,t8;etH;!t6;an0e,nH;da,na;bbi6glarInH;iAn3;ka;ancHythe;a,he;anca,lja0nH;iAtH;ou;aVcUlinBniArPssOtJulaCvH;!erlH;ey,y;hJsy,tH;e,iHy6;e,na;!anH;ie,y;!ie;nItHyl;ha,ie;adIiH;ce;et8i9;ca,ky;!triH;ce,z;a2o2ra;a2Sb2Md23g1Zi1Qj5l16m0Xn09oi,r04sVtUuOvNwa,yHz2;aKes7gJlIn,seH;!l;in;un;!nH;a,na;a,i2J;drLguJrIsteH;ja;el4;stH;in1;a,ey,y;aahua,he0;hIiya,ja,miAtrH;id;aLlHton;eIi6yH;!n;e,iHy;gh;!nH;ti;iJleIo7piA;ta;en,n1t8;aHelG;!n1J;a01dje5eZgViTjRnKtoHya;inet8nH;el5ia;te;!aKeIiHmJ;e,ka;!mHtt6;ar3;!belIliHmU;sa;!l1;a,eliH;ca;ka,sHta;a,sa;elHie;a,iH;a,ca,n1qH;ue;!tH;a,te;!bImHstasiMya;ar4;el;aLberKeliJiHy;e,l4naH;!ta;a,ja;!ly;hGiIl4nB;da;a,ra;le;aWba,ePiMlKthJyH;a,c4sH;a,on,sa;ea;iHyson;e,son;a,cIn1sHza;a,e,ha,on,sa;e,ia,ja;c4is7jaKksaKna,sJxH;aHia;!nd2;ia,saH;nd2;ra;ia;i0nIyH;ah,na;a,is,naC;la;c7da,leFmNnLsH;haClH;inHyY;g,n;!h;a,o,slH;ey;ee;en;at7g3nIusH;ti0;es;ie;aWdiTelMrH;eJiH;anMenH;a,e,ne;an0;na;!aLeKiIyH;nn;a,n1;a,e;!ne;!iH;de;e,lDsH;on;yn;!lH;i9yn;ne;aKbIiHrL;!e,gaK;ey,i6y;!e;gaH;il;dKliyJradhIs7;ha;ya;ah;a,ya",
+    "FirstName": "true¦aTblair,cQdOfrancoZgabMhinaLilya,jHkClBm6ni4quinn,re3s0;h0umit,yd;ay,e0iloh;a,lby;g9ne;co,ko0;!s;a1el0ina,org6;!okuhF;ds,naia,r1tt0xiB;i,y;ion,lo;ashawn,eif,uca;a3e1ir0rM;an;lsFn0rry;dall,yat5;i,sD;a0essIie,ude;i1m0;ie,mG;me;ta;rie0y;le;arcy,ev0;an,on;as1h0;arl8eyenne;ey,sidy;drien,kira,l4nd1ubr0vi;ey;i,r0;a,e0;a,y;ex2f1o0;is;ie;ei,is",
+    "LastName": "true¦0:96;1:8Q;2:90;3:8Y;4:8R;5:8I;6:8G;7:8L;8:6N;9:6D;a8Sb7Oc6Nd62e5Wf5Jg4Xh4Fi4Cj45k3Ml37m2Cn23o1Vp1Hquispe,r0Ys0At02vWwMxLyDzA;hAimmerm4L;aAou,u;ng,o;aEeun71iBoAun;koyama,shida;!lA;diAmaz;rim,z;maAng;da,g3Omoto,sAza9;a9hita;iao,u;aFeDiBoAright,u;jcik,lff,ng;lAmm0nkl0sniews9;ki8Hliams25s3;bAiss,lt0;b,er,st0;age,gn0lBtA;anabe,s3;k0sh,tA;ers,on;aCesel6RiAogt;dal,llalAss0valdi;ba,obos;lBn dArgas;en b4Gijk,yk;enzuela,verde;aGeix18hDi1j7oCrBsui,urA;c1n0;an,emblay,ynis9;lstoy,m5rr2th;atch0ill,oA;mArlacius;ps3s3;kah7Anaka,te,var2;aSchNeMhKiImGoEtBuAvoboda,zabo;bot5lliv1zu9;aBeAoica;ele,in1Pphe8vens1H;l7rm0;sa,to,uA;ng,sa;itAyth;!h;lva,mmo8nArbu;at6clair,gh;aAehu,imizu;la,rma;gu6infeld,oh,pulveda,rrano;evi4iltz,miBneid0roed0uAwarz;bert,lz;dBtA;!t,z;!t;h7ito,ka3AlDnAr5sa9to,unders;dBtAz;ana,e,os;b3Kers;as,o;aPeMiJoDuByA;a4oo,u;bio,iz,sA;so,u;bEcha,drigu2gers,jas,mDosevelt,sCtBux,wA;e,li4;ari,h;enb3Bsi;ano,ero;erts0Ni6Z;beiro,cBes,vAzzo;as,e6;ci,hards0K;ag1es,iBut0yA;es,nolds;s,t0;dBmAv4K;os;ic,u;aLeIhGiDoCrAut7;asad,ifti,ochazA;ka;p23rti58well;cBero,nA;as,to;asso,hl0;aAillips;k,m,n4P;a6PeteWna,rAters04;eAic,ki8;i6ra,tz;h66k,rk0tA;el,te6L;bGconnor,g1RlDneill,rBsborne,we8zA;demir,turk;ellana,tAwell;ega,iz;iAs3;vAynyk;ei6;aIrien;aFeEiDoAun2ym1;rBvAwak;ak,otn4I;odahl,ris;cholsNemi,kol5x3;ils3mec;gy,kaAray1sh,varro;jiAmu6shiA;ma;aXcUePiOoFuByeA;rs;lCnBrAssolini;ati,pTray;oz,te3R;d0l0;h1lHnGore,rBsAzart;er,s;aDeCiBrisAt3;!on;!n0C;au,i6no,tti;!l2;roe,tgomery;ina,l0;crachi,ll0;hmeti,iDjia,lBnd2rci0ssiAyer1J;!er;nAo;yk;er,j0;cartBlA;aughl7e1;hy;drigal,eda,i0jerus,kela,mani,nFrCtByA;er,r;ei,ic,su11th5C;iAqu2roqu7ti8;ani,c,nA;!o;cini,n;aNeIiFoDuByA;!nch;k5nAo;d,gu;mbarAp2vr5we;di;!nAu,yanage;coln,dA;b11holm,strom;feChm0Fitn0kaBn7rAwis;oy;!j;bvAvA;re;ine,mmy,ng,u,voie,ws3;aNeMh1iKlIoFrDuBvar1woA;k,n;ce6marA;!a;aAem0ishna,yeziu;m0sniqi,us2F;bay3Rch,vaAwals9;cAl;!ic,s;e7uiveA;rt;eff0kAl5mu6;uchi;ll0nnedy;hn,llDmins9ne,pBstrati,to,ur,yA;a,s0;l1oA;or;oe;aEenDha4oBuA;ng,r5;hnsAn2u4;on,t3;ki8nings;cAnsse8;ks3obs;glesias,keda,l07noTonBshikAto,vanou;awa;escu;aJeIiHjaltal7oCuA;!aAb0gh2ynh;m1ng;a4dz5fCjgaard,k,lBpIrAwe,xha;ak,vat;m2t;er,fm2WmA;ann;ggi8tchcock;ikkila,mingway,nde3Rrre6ss;dz5gen,qGrFsDuCwByA;ashi,es;ki8;gen,ng;ani,hiA;moto;di4p0ris,t;ue;aNeorgMheorghe,iLjonKoFrDuAw3;errAo,zm1;a,eA;ro;ayli4eene,g5iffithAub0;!s;ldCm2nBodA;e,m1;calv2zal2;bAs02;erg;aj,i;bs3l,ordaH;ieva;gnGlDmaCndhi,o,rAshi,uthi0;cAdn0za;ia;ge;eaBlA;agh0i,o;no;e,on;aLerIiFjeldsted,lEoCrBuA;chs,ent2jita,ll0;eem1iedm1;ntaArt7urni0wl0;na;emi4or2;sBtzgeraA;ld;ch0h0;nand2rA;arAei6;a,i;b0rrell;dDinsCsAva8;cobar,pAtrada;inoza,osiJ;te7;er,is3warA;ds;aQeJiHjurhuGoEriscoll,uBvorA;ak;arte,boBmitru,nn,rAtta;and,ic;is;g1he0DtA;to;us;aAcki1Wssanayake,x3;s,z; CbnaBlAmir,rvishi,vi,w1;gado,ic;th;bo0groot,jo4lBsilAvri2;va;a cruz,e3uA;ca;hl,mcevs9nBtta,viA;ds3es,s;iels,kula;ki;a03eYhLiobKlarkJoCrAunningham;awford,ivAuz;elli;hen,lEntDoCrAsta,x;byn,reA;a,ia;ke,p0;i,reras;em1li8;ns;!e;anu;aGeEiu,oAu4we;i,ng,p6uBwAy;!dB;dAng;huD;!n,onAu4;!g;kDnCpm1ttBudhA;ry;erjee,o0O;!d,g;ma,raboA;rty;bDlZng5rA;eghetBnA;a,y;ti;an,otari;cer2lder3mpbeFrCstAvadiX;iAro;llo;doBr,t0uAvalho;so;so,zo;ll;a00eOhLiKlJoHrEuCyA;rFtyA;qi;chan1rA;ke;iem,oAyant;oks,wA;ne;nFruya,su,uchaAyko,z5;rd;anco,ondal;ancLdMshwas;aZoAuiy1;umAwmA;ik;ckJethovIgu,ktGnnOrA;gCisBnascoA;ni;ha;er,mA;anA;!n;asA;hi;en;er,hA;am;b5ch,hKiley,kk0ldw7nFrBshAt2u0;ir;bCnBtlAua;ett;es,i0;ieSosa;dAik;a6yoA;padhyA;ay;ra;k,ng;ic;bbYcosXdVgSkhtTlPnJrFsl1tDyA;aBd7;in;la;chis3kiA;ns3;aCmstro4sl1;an;ng;ujo,ya;dBsaA;ri;eBrA;ews;rs3;on;meiBv2;es;da;arwBuilA;ar;al;ams,l0;er;ta;as",
+    "MaleName": "true¦0:GJ;1:FD;2:DD;3:G3;4:D0;5:G9;6:CJ;7:F5;8:EB;9:BL;A:FZ;B:FR;aEQbDMcC9dB5eACf9Lg8Lh7Wi7Kj6Ik63l5Dm40n3Mo3Dp2Zqu2Xr22s1Bt0Pu0Mv0AwRxavi2yHzC;aCor0;cChid,karia,nAC;!hDkC;!ary;!ar72ery;aIevgenBBoEuC;en,rFBsCval;if,uf;nCsef,ussef;aCg;s,tC;an,h0;nCrosDNss08;is,nC;!ick;aPeNiDoCyatt;jciech,lfgang,odrFutR;lFnC;f8IsC;lCt1;ow;bGey,frEhelm,lC;ard,iCy;am,e,s;ed5iC;d,ed;e9ur;i,ndell,rn2sC;!l8t1;lDyC;l1ne;lDtC;!er;ace,y;aKernCXiFladDoC;jtech,lodymyr;!iC;mir,sCY;cFha0ktor,nceDrgil,vC;a0ek;!nC;t,zo;!e4Mtor;lCnce,sily;!entC;in94;lCm6Qri,sm0;riCysses;ch,k;aVeQhMiKoFrDurki,yC;!l2rone,s1;avis,eCist0oy,um0;ntCFvor,y;bFdAImCny;!asDmC;aso,ie,y;!z;ias,y;mCt6;!my,othy;adEeoDiago,omC;!as;!dor8N;!de6;dFrC;ence,rC;ance,eCy;ll,nce;!dy;dgh,ha,iCnn2req,tsuki;chi,ka;aXcotVeShOiLlobod0oKpenc2tEurDvenA0yCzym1;ed,lvest2;aj,esh;anFeDuC;!a9;fan15phE6vCwa9;e6Xie;!islaCl8;v,w;lom1rBuleymane;dDgmund,lCm1yabonga;as,vio;!dhartha,n8;aEeClomo;lCrm0;d1t1;hid,ne,qu1Hun,wn,yne;aDbastiDUkou,lim,pp,rgCth,ymour;e1Bio;m6n;!tC;!ie,y;eed,lFmEnCqib,toshi,ul;dCjay,tino;eep,ro;!iAHkelo,mBQu4;!vatore;aZeUhett,iRoGuDyC;an,ou;b8WdDf6pe9ssC;!elDX;ol00y;an,bLcco,dJel,geIh0lHmGnEry,sDyC;!ce;ario,coe,s;!aCnBG;ld,n;an,eo;a72f;lio,r;e38g2n8olfo,riC;go;bB9eCZ;cCl8;ardo,c7Th4WkCo;!ey,ie,y;cFece,gDid,ubByCza;ansh,n05;gie,iC;nald,s;ep;chid,fa4hHin2jesh,lGmFndEoHpha4sDul,wiri,yC;an,mond;had,m6;alD9olph;iro,on;f,ph;ul;e90inC;cy,t1;aNeKhilIiErCyoF;akash,eC;m,st1;eDoC;tr;rre,tC;er,ro;!ipClip;!p6I;dro,rcy,tC;ar,e98rC;!o7;blo,draig,olo,scal,tri5RulCv86;!ie,o;ctavio,i2lHmGndrej,rFsDtCumAwB;is,to;ama,cAkAm0vCwald;aldo;i,vR;ar,er;aDeksandr,ivC;er,i2;f,v;atNeLguyBiFoC;aDel,l0rC;be9m0;h,m;cFels,g4ilo,kDlC;es,s;!hil,las,olaC;!i,y;hCkColas;olas;al,d,il,ls1vC;ille;e,hanC;!a4i4;aXeUiLoGuDyC;les,r1;hamDrad,staC;fa,pha;ed,mG;dibo,e,hamEises,ntDritz,sCussa;es,he;e,y;ad,ed,mC;ad,ed;cFgu4hai,kElDnato,tchC;!ell;house,o7t1;aere,eBPhail,olaj;ah,hDkC;!ey,y;aDeC;al,l;el,l;hDlv3rC;le,rill,v4M;di,met;ay0c00gn6hWjd,ksim,lTmadZnSrKsXtDuric7OxC;imilB6well;eHhEias,tCus,yas;!eo,hCia7;ew,ias;eDiC;as,eu,s;us,w;j,o;cHiGkFlEquis,shall,tCv3;iCy;!m,n;in,on;el,o7us;ano,o7us;!elCin,o7us;!l5o;fred,ish,ny,u4;acDcoCik;lm;hy;amDdi,esh,mC;oud;adCmad;ou;aulCiej;ay;aXePiNloyd,oJuDyC;le,nd1;cFdEiDkCth2uk;a7e;gi,s,z;ovic,vig,wig;!as,iC;ano,en;g0nnie,renEuCvro,well;!iC;e,s;!zo;am,n6oC;n4r;a9Kevi,land,nHoFst2thaEvC;eCi;nte;bo;nCpold;!a7Sel,id;!nC;a9y;mEnd1rDszlo,urenCwr6C;ce,t;ry,s;ar,be9ont;aMeHhalGiEla6onrad,rCu5Jyle;istCzysztof;i0oph2;er0ngsl8p,rC;il9Vk;ed,id;en0iFnCrmit,v4R;!dDnCt1;eth,y;rick;r,th;cp2mErDspAuC;ri;im,l;al,il;a03eXiVoFuC;an,lCst3;en,iC;an,en,o,us;aQeOhKnIrGsDzC;ef;eDhCiah,ue;!ua;!f,ph;dCge;i,on;!aCny;h,s,th6E;anDnC;!ath6Cie,n6U;!nC;!es;!l,sCy;ph;o,qu3;an,mC;!i,m6N;d,ffFns,rCs6;ald,emDmaine,oCry;me,nimo;iah,y;!ery,rC;ey,y;cKdBkImHrEsDvi2yC;dBs1;on,p2;ed,oDrCvis;ett,od;d,s5W;al,es5Ris1;a,e,oCub;b,v;ob,ques;aRbLgKke4Xlija,onut,rIsEtCv0;ai,suC;ki;aDha0iah,maCsac;el,il;ac,iaC;h,s;a,vinCw3;!g;nacio,or;ai,rahC;im;aReLoIuC;be9gGmFsC;eyDsC;a3e3;in,n;berto;h,o;m2raDsse3wC;ard,ie;c45tio;ath,ctor,iGnDrC;be9man07;drik,rC;iCy2I;!k,que;n0Ptor;bJlImza,nHo,rEsDyC;ato,dB;an,s0;lDold,r2DuCv8;hito,ki,to;an,ey;k,s;!im;ib;a07eZiUlenToQrMuCyorgy;iHnFsC;!taC;f,vC;!e,o;nAtC;er,h2;do,lC;herDlC;auCerP;me;aEegCov2;!g,orC;!io,y;dy,ham;dfr8nzalo,rDttfC;ried;an,d45;!n;acoFlDno,oCuseppe;rgi5vanni;be6Aes,lC;es;mo;oFrC;aDhard,rCt;it,y;ld,rd5;ffErgC;!e7iCy;!os;!r8;bElBrCv3;eCland,r4Dth,y;th;e,ri4;aXeSiQlOorrest,rCyodor;aHedFiC;edDtC;s,z;rich;!d40eri10riC;ck,k;nCs2;cEkC;ie,lC;in,yn;esLisC;!co,zek;etch2oC;ri0yd;d4lConn;ip;deriFliEng,rC;dinaCg6nando;nd5;pe,x;co;bCdi,hd;iEriC;ce,zC;io;an,en,o;benez2dYfrXit0lSmLnIo3rEsteb0th0ugenDvCzra;an,erett,geny;!e;iDnCrol,v3w3;est5ie,st;cCk;!h,k;och,riCzo;co,qC;ue;aHerGiDmC;aGett;lCrh0;!iC;ano,o,s;s1y;nu4;be9d1iEliDm2t1viCwood;n,s;ot2As;!as,jah,ot,sC;ha;a3en;!dGgAmFoDua2PwC;a2Oin;arC;do;oZuZ;ie;a04eTiOmitrNoFrag0uEwDylC;an,l0;ayne,ight;ane,dl8nc0st3;minFnDri0ugCvydGyle;!lF;!ald,nCov0;ell,ie,y;go,iDykC;as;cCk;!k;i,y;armuFetDll1mitri7neCon,rk;sh;er,mAriC;ch;id;andLepak,j0lbe9metri6nIon,rGsEvDwCxt2;ayne,ey;en,in;hawn,moC;nd;ek,riC;ck;is,nC;is,y;rt;re;an,le,mKnIrEvC;e,iC;!d;en,iEnell,rCyl;eCin,yl;l3Zn;n,o,us;!iCny;el,lo;iCon;an,en,on;a0He0Eh04iar0lSoKrFuDyrC;il,us;rtC;!is;aFistC;iaDobC;al;no;ig;dy,lInErC;ey,neliCy;s,us;nEor,rDstaC;nt3;ad;or;by,e,in,l3t1;aHeEiCyde;fCnt,ve;ford,t1;menDt6;us;s,t;rFuDyC;!t1;dCs;e,io;enC;ce;aHeGrisC;!toC;phCs;!eC;!r;st2t;d,rCs;b4leC;s,y;el;cDdrCsA;ic;il;lHmFrC;ey,lDroCy;ll;!o7t1;er1iC;lo;!eb,v3;a06eWilVjorn,laUoSrEuCyr1;ddy,rtKst2;er;aKeFiEuDyC;an,ce,on;ce,no;an,ce;nDtC;!t;dDtC;!on;an,on;dFnC;dDisC;lav;en,on;!foLl8y;bby,gd0rCyd;is;ine,ke;al,lK;nIrC;at,nEtC;!raC;m,nd;aDhaCie;rd;rd5;!iDjam3nCs1;ie,y;to;kaMlazs,nHrC;n8rDtC;!holomew;eCy;tt;ey;dCeD;ar,iC;le;ar1Hb18d11fonso,gust3hm0Xi0Ul07m05nRrGsaFugustEveDyCziz;a0kh0;ry;o,us;hi;ata,chiKiJjun,mHnEon,tCy0;em,hCie,ur5;ur;aDoC;!ld;ud,v;aCin;an,nd5;!el,ki;baCe;ld;aMdHgel5tCwA;hoFoC;iDnC;!i5y;ne;ny;er7rCy;eDzC;ej;!as,i,j,s,w;!s;s,tolC;iCy;!y;ar,iCmAos;ne,r,t;aVbSdBeJfHiGl00onFphonsEt1vC;aPin;on;e,o;so,zo;!sR;!onYrC;ed;c,jaHksFssaHxC;!andC;er,rC;e,os,u;andCei;ar,er,r;ndC;ro;en;eDrecC;ht;rt5;dd3in,n,sC;taC;ir;dDmA;ar;an,en;ad,eC;d,t;in;so;aGi,olErDvC;ik;ian5;f5ph;!o;mCn;!a;dGeFraDuC;!bakr;hCm;am;!l;allEel,oulaye,ulC;!lDrahm0;an;ah;av,on",
+    "Person": "true¦0:1Q;a21b1Tc1Hd1Ae14f11g0Zh0Ni0Mj0Jk0Gl0Dm07n04o03pYrOsItCusain bolt,v9w4xzibit,y1;anni,oko on2uji,v1;an,es;en,o;a3ednesday adams,i2o1;lfram,ode;ll ferrell,z khalifa;lt disney,r1;hol,ren;a2i1oltaire;n diesel,rginia wo12;lentino rossi,n gogh;a4h3i2ripp,u1yra banks;lXpac shakur;mba03pper gore;eresa may,or;kashi,t1ylor;um,yana;a4carlett johanss0h3i2lobodan milosevic,noop dogg,ocrates,pider1uperman,wami; man,man;egfried,nbad;akespeare,erlock holmes,ia labeouf;ddam hussain,nt1;a claus,ig8;a9e5i4o2u1za;mi,paul;bin hood,d stew12nald1thko;inho,o;hanna,ngo starr,valdo;ese witherspo0i1mbrandt;ll2nh1;old;ey,y;chmaninoff,ffi,iIshid,y romano;a4e3i2lato,o1uff daddy;cahontas,e;lar,per;le,rX;lmer,ris hilt0;leg,prah winfrey,ra;a2e1iles crane,ostradamus; yo,l5ttie,wmL;pole0s;a5e4i2o1ubarek;by,liere,net,rrissey;randa ju1tt romney;ly;rlin,ssia9;cklemore,rkov,s0ta hari,ya angelou;ady gaga,e1iberace,u;bron james,ch wale1e;sa;anye west,e2iefer suther1obe bryant;land;ats,sha;a2effers0fk,k rowling,rr tolki1;en;ck the ripper,waharlal nehru,y z;liSnez;a7e6i4u1;lk hog2mphrey1saZ;! bog03;an;l1tler;de;dwig,nry 3;ile selassFlle ber4m3rrison1;! 1;ford;id,mond;ry;ast0iannis,o1;odwNtye;ergus0lorence nightingale,r1;an1ederic chopL;s,z;ff5m2nya,ustaTzeki1;el;eril lagasse,i1;le zatop1nem;ek;ie;a5e3i1rake;ck w1ego maradoB;olf;g1mi lovaLnzel washingt0;as;l1nGrth vadO;ai lKt0;a7h4lint0o1thulhu;n1olio;an,fuci1;us;aucIop2ristian baKy1;na;in;millo,ptain beefhe4r1;dinal wols2s0;on;ey;art;a6e3hatt,ing crosby,oFro1;ck,n1;te;ck,nazir bhut2rtil,yon1;ce;to;nksy,rack ob1;ama;l 6r3shton kutch2vril lavig9yn ra1;nd;er;chimed2istot1;le;es;capo3go2paci1;no;re;ne"
   };
 
   // tags in _data.js that describe *how a word conjugates*, not what it is
@@ -9876,6 +10587,12 @@ designate
   const roots = {};
   // weak entries (generated forms) never overwrite a strong one (a listed word)
   const strong = new Set();
+
+  // one term is a word and its bound endings - 読みました, 読まなかった.
+  // a て-form and the helper verb after it are two terms - 読んで|いる - whichever
+  // helper it is.  (the tagger passes the helper's tense back, and .verbs() puts
+  // them together again.)  so these forms are never single words:
+  const twoTerms$1 = new Set(['Progressive', 'ProgressivePolite', 'PastProgressive']);
 
   const add = function (word, tags, isStrong) {
     if (!word) {
@@ -9908,7 +10625,7 @@ designate
     }
     Object.keys(derivedForms).forEach(form => {
       const str = forms[form];
-      if (str && str !== base) {
+      if (str && str !== base && !twoTerms$1.has(form)) {
         add(str, ['Verb'].concat(baseTags, derivedForms[form]));
         if (roots[str] === undefined) {
           roots[str] = dict || base;
@@ -9925,7 +10642,7 @@ designate
     }
     Object.keys(verbForms).forEach(form => {
       const str = forms[form];
-      if (!str || str === dict) {
+      if (!str || str === dict || twoTerms$1.has(form)) {
         return
       }
       // a bare kana masu-stem is a tokenizer hazard - のり (乗り) would eat
@@ -10025,9 +10742,16 @@ designate
     strong.add(w);
   });
 
+  // latin-script names of people and places, shared by every language - our own words win
+  Object.keys(properNouns).forEach(tag => {
+    Object.keys(unpack(properNouns[tag])).forEach(w => {
+      lexicon$1[w] = lexicon$1[w] || tag;
+    });
+  });
+
   const isKnown$2 = (w) => lexicon$1.hasOwnProperty(w);
 
-  function api$4 (View) {
+  function api$5 (View) {
     /** every adjective - both い and な */
     View.prototype.adjectives = function () {
       return this.match('#Adjective')
@@ -10075,14 +10799,23 @@ designate
     },
   };
 
+  // multi-word names, like 'new york', are only matched when given as words
+  const phrases = {};
+  Object.keys(lexicon$1).forEach(w => {
+    if (w.includes(' ')) {
+      phrases[w] = lexicon$1[w];
+    }
+  });
+
   var lexicon = {
+    words: phrases,
     model: {
       one: {
         lexicon: lexicon$1,
         roots,
       },
     },
-    api: api$4,
+    api: api$5,
     methods: {
       two: {
         transform: {
@@ -10092,574 +10825,7 @@ designate
     },
   };
 
-  // index the lexicon for longest-match lookup
-  const buildIndex = function (arr) {
-    const words = new Set();
-    let maxLen = 1;
-    for (let i = 0; i < arr.length; i += 1) {
-      words.add(arr[i]);
-      if (arr[i].length > maxLen) {
-        maxLen = arr[i].length;
-      }
-    }
-    return { words, maxLen }
-  };
-
-  // longest-match segmentation.
-  //
-  // this used to build a character-trie over the whole lexicon, which cost
-  // ~40mb of nodes.  a Set of the words plus a bounded backwards scan is the
-  // same answer for a fraction of the memory.
-
-  const splitUp = function (txt, words, maxLen) {
-    const out = [];
-    let i = 0;
-    while (i < txt.length) {
-      const max = Math.min(maxLen, txt.length - i);
-      let found = '';
-      for (let len = max; len > 1; len -= 1) {
-        const str = txt.substr(i, len);
-        if (words.has(str)) {
-          found = str;
-          break
-        }
-      }
-      if (found === '') {
-        // a single character is only a 'word' if the lexicon says so
-        found = txt[i];
-      }
-      out.push(found);
-      i += found.length;
-    }
-    return out
-  };
-
-  // https://github.com/darren-lester/nihongo/blob/master/src/analysers.js
-
-  const isHiragana$1 = function (ch) {
-    return ch >= '぀' && ch <= 'ゟ'
-  };
-
-  const isKatakana = function (ch) {
-    // ・ (U+30FB) sits inside the katakana block but is punctuation - it
-    // separates the parts of a foreign name, ジョン・スミス
-    if (ch === '・' || ch === '゠') {
-      return false
-    }
-    return (ch >= '゠' && ch <= 'ヿ') || (ch >= 'ㇰ' && ch <= 'ㇿ')
-  };
-
-  const isKanji$1 = function (ch) {
-    return (
-      (ch >= '一' && ch <= '龯') ||
-      (ch >= '㐀' && ch <= '䶿') ||
-      ch === '々' || // 々 - the repeat-mark, as in 人々
-      ch === '〆' ||
-      ch === 'ヶ' ||
-      ch === '𠮟'
-    )
-  };
-
-  const isNumber$1 = function (c) {
-    return (c >= '0' && c <= '9') || (c >= '０' && c <= '９') // half & full-width
-  };
-
-  const isAscii = function (c) {
-    return /[a-z]/i.test(c) || (c >= 'Ａ' && c <= 'ｚ')
-  };
-
-  // 、。！？ and friends
-  const isPunctuation = function (c) {
-    return /[、。，．！？!?,.:：;；・…〜~「」『』（）()【】〔〕《》〈〉\s]/.test(c)
-  };
-
-  const getType = function (c) {
-    // ー is the 長音符 - it continues whatever script it follows
-    if (c === 'ー' || c === 'ｰ') {
-      return 'katakana'
-    }
-    if (isHiragana$1(c)) {
-      return 'hiragana'
-    }
-    if (isKatakana(c)) {
-      return 'katakana'
-    }
-    if (isKanji$1(c)) {
-      return 'kanji'
-    }
-    if (isNumber$1(c)) {
-      return 'number'
-    }
-    if (isAscii(c)) {
-      return 'ascii'
-    }
-    if (isPunctuation(c)) {
-      return 'punctuation'
-    }
-    return 'other'
-  };
-
-  // suffixes that belong to the word in front of them
-  const suffixes = new Set(['たち', '達']);
-  // honorific prefixes that belong to the word behind them
-  const prefixes = new Set(['お', 'ご', '御']);
-
-  // two unknown characters may only merge if they're the same script.
-  // 'kanji then hiragana' used to merge too, which glued particles onto nouns.
-  const mergeTypes = function (a, b) {
-    return a === b && a !== 'punctuation' && a !== 'other'
-  };
-
-  // an unknown kanji run longer than this is almost certainly two words.
-  // katakana has no such limit - ニュージーランド is one word.
-  const MAX_RUN = 4;
-  const runLimit = (type) => (type === 'kanji' || type === 'hiragana' ? MAX_RUN : Infinity);
-
-  /** glue neighbouring unknown characters into plausible words */
-  const joinUp = function (arr) {
-    const out = [];
-    for (let i = 0; i < arr.length; i += 1) {
-      const c = arr[i];
-      if (c === null || c === '') {
-        continue
-      }
-      const last = out[out.length - 1];
-      // 私 + たち,  田中 + さん
-      if (suffixes.has(c) && last && !lexicon$1[last + c]) {
-        out[out.length - 1] = last + c;
-        continue
-      }
-      // お + 金,  ご + 飯
-      if (prefixes.has(c) && arr[i + 1] && isKanji$1(arr[i + 1][0]) && !lexicon$1[c]) {
-        out.push(c + arr[i + 1]);
-        i += 1;
-        continue
-      }
-      if (c.length === 1 && !lexicon$1[c]) {
-        const type = getType(c);
-        let run = c;
-        // race ahead, joining same-script characters.
-        // a *known* single kanji may join an already-started run (日+本+人),
-        // but never starts one - so 「読んでいる人」 keeps 人 on its own.
-        const limit = runLimit(type);
-        while (run.length < limit && arr[i + 1] !== undefined) {
-          const next = arr[i + 1];
-          if (next.length !== 1 || !mergeTypes(type, getType(next))) {
-            break
-          }
-          if (lexicon$1[next] && type !== 'kanji') {
-            break
-          }
-          run += next;
-          i += 1;
-        }
-        out.push(run);
-        continue
-      }
-      out.push(c);
-    }
-    return out
-  };
-
-  // a particle can't be the first kana of a verb's okurigana - 「木で作った」
-  // is 木 + で + 作った, not 木で + 作った
-  const particleStart = new Set(['は', 'が', 'を', 'に', 'へ', 'と', 'も', 'の', 'か', 'ね', 'よ', 'や', 'で', 'ば']);
-  const MAX_TAIL = 6;
-
-  const isHiraganaWord = (str) => str.split('').every(isHiragana$1);
-
-  /**
-   * 含まれている is a verb even though 含む isn't in the lexicon.
-   * glue an unknown kanji stem onto the inflectional tail that follows it.
-   */
-  const attachOkurigana = function (arr) {
-    const out = [];
-    for (let i = 0; i < arr.length; i += 1) {
-      const head = arr[i];
-      // only an unknown kanji chunk can pick up okurigana
-      if (lexicon$1[head] || !head.split('').every(isKanji$1)) {
-        out.push(head);
-        continue
-      }
-      // collect the hiragana tokens that follow it
-      let tail = '';
-      let end = i;
-      for (let o = i + 1; o < arr.length; o += 1) {
-        if (!isHiraganaWord(arr[o]) || tail.length + arr[o].length > MAX_TAIL) {
-          break
-        }
-        tail += arr[o];
-        end = o;
-      }
-      if (tail === '' || particleStart.has(tail[0])) {
-        out.push(head);
-        continue
-      }
-      // try the longest tail first, shrinking a token at a time
-      let joined = head;
-      let taken = i;
-      for (let o = end; o > i; o -= 1) {
-        const candidate = head + arr.slice(i + 1, o + 1).join('');
-        if (candidate.length - head.length < 2) {
-          continue
-        }
-        if (lexicon$1[candidate] || deconjugate(candidate)) {
-          joined = candidate;
-          taken = o;
-          break
-        }
-      }
-      out.push(joined);
-      i = taken;
-    }
-    return out
-  };
-
-  // 漢数字 → a javascript number.
-  // japanese numerals are positional-by-power rather than positional-by-digit:
-  // 三百二十一 is (3×100) + (2×10) + 1, and 三万 is 3×10,000.
-
-  const digits = {
-    '〇': 0, '零': 0, '０': 0, '0': 0,
-    '一': 1, '壱': 1, '１': 1, '1': 1,
-    '二': 2, '弐': 2, '２': 2, '2': 2,
-    '三': 3, '参': 3, '３': 3, '3': 3,
-    '四': 4, '肆': 4, '４': 4, '4': 4,
-    '五': 5, '伍': 5, '５': 5, '5': 5,
-    '六': 6, '陸': 6, '６': 6, '6': 6,
-    '七': 7, '漆': 7, '７': 7, '7': 7,
-    '八': 8, '捌': 8, '８': 8, '8': 8,
-    '九': 9, '玖': 9, '９': 9, '9': 9,
-  };
-  // powers that stack inside a group
-  const small$1 = { '十': 10, '拾': 10, '百': 100, '佰': 100, '千': 1000, '仟': 1000 };
-  // powers that close a group off
-  const large$1 = { '万': 1e4, '萬': 1e4, '億': 1e8, '兆': 1e12, '京': 1e16 };
-
-  const isNumeral = function (c) {
-    return digits[c] !== undefined || small$1[c] !== undefined || large$1[c] !== undefined
-  };
-
-  // a whole number - 二十三, 23, ２３
-  const toInteger = function (str) {
-    if (!str) {
-      return null
-    }
-    let total = 0;    // everything closed off by 万/億/兆
-    let section = 0;  // the current group, below 10,000
-    let current = 0;  // the digits seen since the last power
-    let seen = false;
-
-    for (let i = 0; i < str.length; i += 1) {
-      const c = str[i];
-      if (digits[c] !== undefined) {
-        // 15 and １５ are positional, so keep multiplying up
-        current = Number(current * 10) + Number(digits[c]);
-        seen = true;
-        continue
-      }
-      if (small$1[c] !== undefined) {
-        // 十 on its own is 10, not 0
-        section += (current === 0 ? 1 : current) * small$1[c];
-        current = 0;
-        seen = true;
-        continue
-      }
-      if (large$1[c] !== undefined) {
-        // a bare 万 is 10,000 - but 五十万 is 50×10,000, not 51×10,000
-        const group = section + current;
-        total += (group === 0 ? 1 : group) * large$1[c];
-        section = 0;
-        current = 0;
-        seen = true;
-        continue
-      }
-      return null // not a numeral
-    }
-    if (!seen) {
-      return null
-    }
-    return total + section + current
-  };
-
-  // the marks that can sit between a number and its decimals -
-  // 1.5, １．５, 一・五, and 一点五 as it's read aloud
-  const isDecimalPoint = (c) => c === '.' || c === '．' || c === '・' || c === '点';
-
-  // the decimals are read out digit-by-digit - 〇・二五, never 〇・二十五
-  const isDigits = function (str) {
-    for (let i = 0; i < str.length; i += 1) {
-      if (digits[str[i]] === undefined) {
-        return false
-      }
-    }
-    return str.length > 0
-  };
-
-  /** parse a japanese numeral - returns null if the string isn't one */
-  const toNumber = function (str) {
-    if (!str || typeof str !== 'string') {
-      return null
-    }
-    // 一・五 - a whole number, one decimal point, then plain digits
-    for (let i = 0; i < str.length; i += 1) {
-      if (!isDecimalPoint(str[i])) {
-        continue
-      }
-      const whole = toInteger(str.slice(0, i));
-      const decimals = str.slice(i + 1);
-      if (whole === null || !isDigits(decimals)) {
-        return null
-      }
-      // build it from a string, so 〇・一 is 0.1 and not 0.1000000001
-      return Number(whole + '.' + decimals.split('').map(c => digits[c]).join(''))
-    }
-    return toInteger(str)
-  };
-
-  const allNumeral = function (str) {
-    for (let i = 0; i < str.length; i += 1) {
-      if (!isNumeral(str[i])) {
-        return false
-      }
-    }
-    return str.length > 0
-  };
-
-  // 1.5, １．５ and 一・五.  「一点五」 is left alone here, because 点 is far more
-  // often a counter - 一点二点 is 'one point, two points'
-  const isPoint = (str) => str === '.' || str === '．' || str === '・';
-
-  /**
-   * 1.5 arrives as 1|.|5, and the full-stop would otherwise be read as
-   * punctuation hanging off the 1.  a number, one point, and a run of plain
-   * digits is one decimal number.
-   * anything with a second point in it is something else - a version (1.2.3),
-   * or a list (一・二・三) - and is left as it was.
-   */
-  const joinDecimals = function (arr) {
-    const out = [];
-    for (let i = 0; i < arr.length; i += 1) {
-      if (!allNumeral(arr[i])) {
-        out.push(arr[i]);
-        continue
-      }
-      // how far does this number|point|digits|point|digits chain go?
-      let end = i;
-      while (isPoint(arr[end + 1] || '') && isDigits(arr[end + 2] || '')) {
-        end += 2;
-      }
-      if (end === i + 2) {
-        out.push(arr[i] + arr[i + 1] + arr[i + 2]);
-      } else {
-        for (let k = i; k <= end; k += 1) {
-          out.push(arr[k]);
-        }
-      }
-      i = end;
-    }
-    return out
-  };
-
-  /**
-   * 二十三 arrives as 二|十|三, because each of them is a lexicon entry on its own.
-   * a run of numerals is one number.
-   */
-  const joinNumbers = function (arr) {
-    const out = [];
-    for (let i = 0; i < arr.length; i += 1) {
-      if (!allNumeral(arr[i])) {
-        out.push(arr[i]);
-        continue
-      }
-      let run = arr[i];
-      while (arr[i + 1] !== undefined && allNumeral(arr[i + 1])) {
-        run += arr[i + 1];
-        i += 1;
-      }
-      out.push(run);
-    }
-    return joinDecimals(out)
-  };
-
-  const { words: words$1, maxLen } = buildIndex(Object.keys(lexicon$1));
-  // a very long 'word' is nearly always two words - cap the lookahead
-  const LOOKAHEAD = Math.min(maxLen, 12);
-
-  const allHiragana = /^[぀-ゟ]+$/;
-
-  // a case-particle at either end of a kana run isn't part of the word
-  const edgeParticle = new Set(['は', 'が', 'を', 'に', 'へ', 'と', 'も', 'の', 'で', 'や', 'か']);
-  // beyond this, a string of loose kana really is several words
-  const MAX_KANA_RUN = 7;
-
-  const isSingleKana = (str) => str.length === 1 && allHiragana.test(str);
-
-  // 「『（(【〔《〈 at the end of a punctuation run
-  const trailingOpen = /[「『（(【〔《〈]+$/;
-
-  /**
-   * ひらがな comes back from the matcher as ひ|ら|が|な, because が and な happen
-   * to be particles.  a stretch of single kana that matched nothing is one
-   * unknown word - a name, or a word the lexicon is missing.
-   */
-  const rejoinKana = function (arr) {
-    let out = [];
-    for (let i = 0; i < arr.length; i += 1) {
-      if (!isSingleKana(arr[i])) {
-        out.push(arr[i]);
-        continue
-      }
-      // how far does this stretch of loose kana go?
-      let end = i;
-      while (end < arr.length && isSingleKana(arr[end])) {
-        end += 1;
-      }
-      const run = arr.slice(i, end);
-      i = end - 1;
-      // を is only ever a particle, so it's a hard word-boundary
-      const segments = [[]];
-      run.forEach(c => {
-        if (c === 'を') {
-          segments.push(['を'], []);
-        } else {
-          segments[segments.length - 1].push(c);
-        }
-      });
-      segments.forEach(seg => {
-        if (seg.length === 0) {
-          return
-        }
-        if (seg.length === 1 || seg[0] === 'を' || seg.length > MAX_KANA_RUN) {
-          out = out.concat(seg);
-          return
-        }
-        // 「での」 is two particles in a row, not a word
-        if (seg.every(c => edgeParticle.has(c))) {
-          out = out.concat(seg);
-          return
-        }
-        // 「ひらがなと」 is ひらがな + と, 「経験につながる」 is 経験 | に | つながる.
-        // a particle can't begin a clause, so only trim the head when something
-        // real came before it
-        const hasLeft = out.length > 0 && !edgeParticle.has(out[out.length - 1]);
-        let head = '';
-        let tail = '';
-        if (seg.length > 2 && hasLeft && edgeParticle.has(seg[0])) {
-          head = seg.shift();
-        }
-        if (seg.length > 2 && edgeParticle.has(seg[seg.length - 1])) {
-          tail = seg.pop();
-        }
-        if (head) {
-          out.push(head);
-        }
-        out.push(seg.join(''));
-        if (tail) {
-          out.push(tail);
-        }
-      });
-    }
-    return out
-  };
-
-  const tokenize$1 = function (txt, isChunk) {
-    // when the writer used a space, that chunk is one word - beginner japanese
-    // is often written 「たろう は のりこ を…」, and 「のりこ」 must not be
-    // greedily read as the particle の plus りこ
-    if (isChunk === true && txt.length <= 6 && allHiragana.test(txt) && !lexicon$1[txt]) {
-      return [txt]
-    }
-    // split by known-word segments
-    let arr = splitUp(txt, words$1, LOOKAHEAD);
-    // a kana run that fell apart into loose characters is one unknown word
-    arr = rejoinKana(arr);
-    // join-up neighbouring unknown characters
-    arr = joinUp(arr);
-    // 二|十|三 is one number
-    arr = joinNumbers(arr);
-    // give an unknown kanji stem its inflectional tail - 含 + まれている
-    arr = attachOkurigana(arr);
-    // punctuation is never its own term - it hangs off the word before it,
-    // except an opening bracket, which hangs off the word after it - 彼は「はい」と
-    const out = [];
-    let carry = '';
-    arr.forEach(str => {
-      if (str === '') {
-        return
-      }
-      if (str.split('').every(isPunctuation)) {
-        let open = '';
-        str = str.replace(trailingOpen, m => {
-          open = m;
-          return ''
-        });
-        if (str !== '' && out.length > 0) {
-          out[out.length - 1] += str;
-        } else {
-          carry += str;
-        }
-        carry += open;
-        return
-      }
-      out.push(carry + str);
-      carry = '';
-    });
-    // punctuation with no word after it
-    if (carry !== '') {
-      if (out.length > 0) {
-        out[out.length - 1] += carry;
-      } else {
-        out.push(carry);
-      }
-    }
-    return out
-  };
-
-  const before = /^[\s「『（(〽【〔《〈]+/;
-  const after = /[\s、。，．：；・」』）)…〜~】〕》〉.?!？！]+$/;
-
-  const getPunct = function (str) {
-    let pre = '';
-    let post = '';
-    let inside = str;
-    // strip-off leading punctuation
-    inside = inside.replace(before, m => {
-      pre = m || '';
-      return ''
-    });
-    // strip-off ending punctuation
-    inside = inside.replace(after, m => {
-      post = m || '';
-      return ''
-    });
-    return { pre, inside, post }
-  };
-
-  const tokenize = function (txt, isChunk) {
-    const terms = [];
-    tokenize$1(txt, isChunk).forEach(str => {
-      const { pre, post, inside } = getPunct(str);
-      if (inside === '') {
-        // punctuation-only - fold it into the term before it
-        if (terms.length > 0) {
-          terms[terms.length - 1].post += pre + post;
-          return
-        }
-        return
-      }
-      terms.push({
-        text: inside,
-        normal: inside.toLowerCase(),
-        pre,
-        post,
-        tags: new Set(),
-      });
-    });
-    return terms
-  };
-
-  function api$3 (View) {
+  function api$4 (View) {
 
     /**  */
     View.prototype.romanji = function () {
@@ -10672,7 +10838,8 @@ designate
       });
       // convert inter-bang
       out = out.replace(/・/, ' ');
-      return out
+      // the space after the last word isn't between anything
+      return out.trimEnd()
     };
   }
 
@@ -10870,7 +11037,7 @@ designate
   };
 
   // there are 46 of these
-  const isHiragana = function (ch) {
+  const isHiragana$1 = function (ch) {
     return ch >= "\u3040" && ch <= "\u309f";
   };
 
@@ -10892,7 +11059,7 @@ designate
         continue
       }
       // pass non-hiragana right through
-      if (!isHiragana(c)) {
+      if (!isHiragana$1(c)) {
         out += c;
         continue
       }
@@ -11835,7 +12002,7 @@ designate
     return out
   };
 
-  const isKanji = (c) => c >= '一' && c <= '龯';
+  const isKanji$1 = (c) => c >= '一' && c <= '龯';
 
   // the kun-reading is written 'い.く' - the part before the dot is what the
   // kanji itself spells;  the rest is the okurigana already in the text
@@ -11868,7 +12035,7 @@ designate
       return null
     }
     // the kanji sit at the front of both the word and its root
-    const stem = root.split('').findIndex(c => !isKanji(c));
+    const stem = root.split('').findIndex(c => !isKanji$1(c));
     if (stem <= 0) {
       return null
     }
@@ -11893,14 +12060,14 @@ designate
     let out = '';
     let i = 0;
     while (i < word.length) {
-      if (!isKanji(word[i])) {
+      if (!isKanji$1(word[i])) {
         out += word[i];
         i += 1;
         continue
       }
       // how long is this run of kanji?
       let run = '';
-      while (i < word.length && isKanji(word[i])) {
+      while (i < word.length && isKanji$1(word[i])) {
         run += word[i];
         i += 1;
       }
@@ -11947,20 +12114,1596 @@ designate
 
   var romanji = {
     compute,
-    api: api$3
+    api: api$4
+  };
+
+  // japanese sentence-boundaries that the english parser misses.
+  // this runs after the english sentence-splitter, on its results
+  const MAX_QUOTE = 500;
+  const MAX_MERGE = 8;
+  const quotes = [['「', '」'], ['『', '』'], ['（', '）']];
+  const kana = '\\p{sc=Han}\\p{sc=Hiragana}\\p{sc=Katakana}ー';
+  const endsNewline = /\n\s*$/;
+  const hasLetter = /\p{L}/u;
+
+  // a sentence can end without any whitespace -
+  const boundary = new RegExp(
+    [
+      // 'うそ!信じられない' - ascii punctuation
+      `(?<=[${kana}])[!?]+(?=[${kana}「『])`,
+      // 'そうですか．わかりました' - a fullwidth period (but not '３．１４')
+      `(?<=[${kana}])[．.](?=[${kana}「『])`,
+    ].join('|'),
+    'gu'
+  );
+
+  const count = (str, char) => str.split(char).length - 1;
+
+  // are we inside a quotation, or some brackets?
+  const isOpen = function (str) {
+    return quotes.some(([open, close]) => count(str, open) > count(str, close))
+  };
+
+  // put a quotation back together, when it has many sentences in it
+  const quoteMerge = function (arr) {
+    const out = [];
+    for (let i = 0; i < arr.length; i += 1) {
+      let str = arr[i];
+      if (isOpen(str)) {
+        let merged = str;
+        for (let n = i + 1; n < arr.length && n - i < MAX_MERGE; n += 1) {
+          if (endsNewline.test(merged)) {
+            break
+          }
+          merged += arr[n];
+          if (merged.length > MAX_QUOTE) {
+            break
+          }
+          if (!isOpen(merged)) {
+            // the quotation closes here
+            str = merged;
+            i = n;
+            break
+          }
+        }
+      }
+      out.push(str);
+    }
+    return out
+  };
+
+  const resplit = function (str) {
+    const out = [];
+    let start = 0;
+    for (const m of str.matchAll(boundary)) {
+      const end = m.index + m[0].length;
+      const before = str.slice(start, end);
+      // don't split inside a quotation, or leave a piece with no words in it
+      if (!hasLetter.test(before) || isOpen(before)) {
+        continue
+      }
+      out.push(before);
+      start = end;
+    }
+    out.push(str.slice(start));
+    return out
+  };
+
+  // 'Mr.' is not the end of a sentence, even with no space before it - '彼はMr. Smithです'
+  const beforeLatin = new RegExp(`^.*[${kana}、。](?=[A-Za-z]+\\. *$)`, 'u');
+  const wrapIsSentence = function (isSentence) {
+    return function (str, abbrevs, foundLetter) {
+      return isSentence(str.replace(beforeLatin, ' '), abbrevs, foundLetter)
+    }
+  };
+
+  // a closing quote after the stop is not a new sentence - '「行く！」「だめ！」'
+  // (but a new line is)
+  const endsQuote = /[。！？｡!?．.][」』）】〕》〉”]+[^\S\n]*$/;
+  const closeMerge = function (arr) {
+    const out = [];
+    arr.forEach(str => {
+      const last = out[out.length - 1];
+      if (last !== undefined && endsQuote.test(last)) {
+        out[out.length - 1] += str;
+        return
+      }
+      out.push(str);
+    });
+    return out
+  };
+
+  /** add our own passes to the end of the english sentence-splitter */
+  const wrap = function (splitSentences) {
+    return function (text, world) {
+      let arr = splitSentences(text, world);
+      arr = quoteMerge(arr);
+      arr = arr.flatMap(resplit);
+      arr = closeMerge(arr);
+      return arr
+    }
+  };
+
+  // which script is a character written in?
+  // every function here takes one whole character - which may be two utf-16
+  // units long (𠮷, 😀).  use charAt() to read one out of a string.
+
+  const astralHan = /^\p{sc=Han}$/u;
+
+  const isHiragana = function (ch) {
+    return ch >= '぀' && ch <= 'ゟ'
+  };
+
+  const isKatakana = function (ch) {
+    // ・ (U+30FB) sits inside the katakana block but is punctuation - it
+    // separates the parts of a foreign name, ジョン・スミス
+    if (ch === '・' || ch === '゠') {
+      return false
+    }
+    return (ch >= '゠' && ch <= 'ヿ') || (ch >= 'ㇰ' && ch <= 'ㇿ')
+  };
+
+  const isKanji = function (ch) {
+    if (ch === undefined) {
+      return false
+    }
+    if (ch.length === 2) {
+      // the rarer kanji live outside the first 65k characters - 𠮷, 𩸽
+      return astralHan.test(ch)
+    }
+    return (
+      (ch >= '一' && ch <= '龯') ||
+      (ch >= '㐀' && ch <= '䶿') ||
+      ch === '々' || // 々 - the repeat-mark, as in 人々
+      ch === '〆' ||
+      ch === 'ヶ'
+    )
+  };
+
+  const isNumber$1 = function (c) {
+    return (c >= '0' && c <= '9') || (c >= '０' && c <= '９') // half & full-width
+  };
+
+  const isAscii = function (c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= 'Ａ' && c <= 'Ｚ') || (c >= 'ａ' && c <= 'ｚ')
+  };
+
+  // 😀, and the invisible characters that join emoji together
+  const pictograph = /^[\p{Extended_Pictographic}\p{Regional_Indicator}\p{Emoji_Modifier}]$/u;
+  const emojiJoiners = new Set(['\u200d', '\ufe0f', '\u20e3']);
+  const isEmoji = (c) => c !== undefined && pictograph.test(c) && !isNumber$1(c) && c !== '#' && c !== '*';
+  const isEmojiJoiner = (c) => emojiJoiners.has(c);
+
+  // ---- punctuation ----
+  // there is one rule, and this is it: anything that isn't a letter, a number,
+  // or a mark on a letter is punctuation.  punctuation is never a term, or part
+  // of one - it's kept in the `pre` and `post` of the words on either side.
+  // (a few things are words made of symbols - 5%, C++ - see ./whitespace.js)
+  const notWord = /^[\p{P}\p{S}\p{Z}\p{C}]$/u;
+  // …except these, which are read aloud - 5% is 五パーセント
+  const symbolWords = new Set(['%', '％', '‰']);
+  const isPunctuation = function (c) {
+    return c !== undefined && notWord.test(c) && !isEmoji(c) && !symbolWords.has(c)
+  };
+  // 「『（【 and “ - these belong to the word after them, not the one before.
+  // so do the signs that are written in front of things - ¥500, #タグ, @名前, 〒100
+  const opener = /^[\p{Ps}\p{Pi}\p{Sc}#@〒]$/u;
+  const isOpener = (c) => c !== undefined && opener.test(c);
+
+  const isLowSurrogate = (c) => c >= '\udc00' && c <= '\udfff';
+  const isHighSurrogate = (c) => c >= '\ud800' && c <= '\udbff';
+
+  /** the whole character at i - both halves of it, if it has two */
+  const charAt = function (txt, i) {
+    const c = txt[i];
+    if (c !== undefined && isHighSurrogate(c) && i + 1 < txt.length && isLowSurrogate(txt[i + 1])) {
+      return c + txt[i + 1]
+    }
+    return c
+  };
+
+  const getType = function (c) {
+    // ー is the 長音符 - it continues whatever script it follows
+    if (c === 'ー' || c === 'ｰ') {
+      return 'katakana'
+    }
+    if (isHiragana(c)) {
+      return 'hiragana'
+    }
+    if (isKatakana(c)) {
+      return 'katakana'
+    }
+    if (isKanji(c)) {
+      return 'kanji'
+    }
+    if (isNumber$1(c)) {
+      return 'number'
+    }
+    if (isAscii(c)) {
+      return 'ascii'
+    }
+    if (isPunctuation(c)) {
+      return 'punctuation'
+    }
+    return 'other'
+  };
+
+  // ---- width ----
+  // ｺﾝﾋﾟｭｰﾀ, Ｇｏｏｇｌｅ and １２３ are コンピュータ, Google and 123, typed differently.
+  // the text is never changed, but words are looked-up by their plain form.
+
+  // ﾞ and ﾟ follow their kana, as does a combining ゛
+  const dakuten = '\u3099';
+  const handakuten = '\u309a';
+  const isVoicing = (c) => c === 'ﾞ' || c === 'ﾟ' || c === dakuten || c === handakuten;
+  // full-width and half-width forms, and the other compatibility blocks
+  const wide = /[\uff00-\uffef\u2000-\u2fff\u3200-\u33ff\uf900-\ufaff]/;
+
+  /**
+   * the plain-width form of some text, and where each of its characters came from.
+   * `map[i]` is the index, in the original, of the i'th character of `norm`,
+   * so that `txt.slice(map[a], map[b])` is the original of `norm.slice(a, b)`.
+   */
+  const normalize = function (txt) {
+    // most text has nothing to change
+    if (!wide.test(txt) && !txt.includes(dakuten) && !txt.includes(handakuten)) {
+      return { norm: txt, map: null }
+    }
+    let norm = '';
+    const map = [];
+    let i = 0;
+    while (i < txt.length) {
+      let unit = charAt(txt, i);
+      while (i + unit.length < txt.length && isVoicing(txt[i + unit.length])) {
+        unit += txt[i + unit.length];
+      }
+      let plain = unit.normalize('NFKC');
+      // ㈱ is '(株)', and ㍻ is '平成' - but one character can't become three
+      // and still be found again.  those are left as they are
+      if (plain.length !== 1) {
+        plain = unit;
+      }
+      for (let k = 0; k < plain.length; k += 1) {
+        map.push(plain.length === unit.length ? i + k : i);
+      }
+      norm += plain;
+      i += unit.length;
+    }
+    map.push(txt.length);
+    return { norm, map }
+  };
+
+  // a particle can't be the first kana of a verb's okurigana - 「木で作った」
+  // is 木 + で + 作った, not 木で + 作った
+  const particleStart = new Set(['は', 'が', 'を', 'に', 'へ', 'と', 'も', 'の', 'か', 'ね', 'よ', 'や', 'で', 'ば']);
+  const MAX_TAIL = 6;
+  // …nor can the copula, or まで - 嘘じゃない and 大阪まで are not verbs
+  const notOkurigana = /^(?:じゃ|だ|です|まで)/;
+
+  /** could this kana be the start of a verb's ending? */
+  const canBeOkurigana = (str) => str !== '' && !particleStart.has(str[0]) && !notOkurigana.test(str);
+
+  const isHiraganaWord = (str) => str.split('').every(isHiragana);
+
+  /**
+   * 含まれている is a verb even though 含む isn't in the lexicon.
+   * glue an unknown kanji stem onto the inflectional tail that follows it.
+   */
+  const attachOkurigana = function (arr, lexicon = lexicon$1) {
+    const out = [];
+    for (let i = 0; i < arr.length; i += 1) {
+      const head = arr[i];
+      // only an unknown kanji can pick up okurigana.  a verb's stem is one
+      // kanji - a longer chunk is a compound noun, and 大学生じゃない or
+      // 大阪まで are not verbs
+      if (lexicon[head] || head.length !== 1 || !isKanji(head)) {
+        out.push(head);
+        continue
+      }
+      // collect the hiragana tokens that follow it
+      let tail = '';
+      let end = i;
+      for (let o = i + 1; o < arr.length; o += 1) {
+        if (!isHiraganaWord(arr[o]) || tail.length + arr[o].length > MAX_TAIL) {
+          break
+        }
+        tail += arr[o];
+        end = o;
+      }
+      if (!canBeOkurigana(tail)) {
+        out.push(head);
+        continue
+      }
+      // try the longest tail first, shrinking a token at a time
+      let joined = head;
+      let taken = i;
+      for (let o = end; o > i; o -= 1) {
+        const candidate = head + arr.slice(i + 1, o + 1).join('');
+        if (candidate.length - head.length < 2) {
+          continue
+        }
+        if (lexicon[candidate] || deconjugate(candidate)) {
+          joined = candidate;
+          taken = o;
+          break
+        }
+      }
+      out.push(joined);
+      i = taken;
+    }
+    return out
+  };
+
+  // the lexicon lists the common forms of every verb it knows, but a verb can
+  // stack endings well past any list - 食べさせられたくなかった.
+  // a known verb, and an ending that it really takes, is one word too.
+
+  const hasWord$2 = Object.prototype.hasOwnProperty;
+  const MAX = 14;
+  const MIN = 3;
+  // nothing ends just before one of these
+  const cantFollow$1 = new Set('ぁぃぅぇぉっゃゅょゎー');
+  // a て-form and its helper are two terms - 読んで|いる - so the rules may
+  // not join them.  (the contractions are one word - 読んでる, 読んでた)
+  const twoTerms = /[てで]い(?:る|ます|た)$/;
+
+  const isVerb = function (lexicon, str) {
+    if (!hasWord$2.call(lexicon, str)) {
+      return false
+    }
+    const tags = lexicon[str];
+    return tags === 'Verb' || (Array.isArray(tags) && tags.includes('Verb'))
+  };
+
+  /**
+   * the longest inflected verb that begins at i - or null.
+   * it has to be longer than `past`, and not already in the lexicon.
+   */
+  const verbRule = function (txt, i, lexicon, past = i) {
+    // a verb is some kanji (or none), and then kana
+    let stop = i;
+    while (stop < txt.length && stop - i < MAX && isKanji(txt[stop])) {
+      stop += 1;
+    }
+    const kana = stop;
+    while (stop < txt.length && stop - i < MAX && isHiragana(txt[stop])) {
+      stop += 1;
+    }
+    const isKnown = (w) => isVerb(lexicon, w);
+    for (let j = stop; j >= i + MIN && j > kana && j > past; j -= 1) {
+      const str = txt.slice(i, j);
+      if (hasWord$2.call(lexicon, str) || cantFollow$1.has(txt[j]) || twoTerms.test(str)) {
+        continue
+      }
+      const found = deconjugate(str, isKnown);
+      if (found && found.guess !== true && isKnown(found.root)) {
+        return str
+      }
+    }
+    return null
+  };
+
+  // 漢数字 → a javascript number.
+  // japanese numerals are positional-by-power rather than positional-by-digit:
+  // 三百二十一 is (3×100) + (2×10) + 1, and 三万 is 3×10,000.
+
+  const digits = {
+    '〇': 0, '零': 0, '０': 0, '0': 0,
+    '一': 1, '壱': 1, '１': 1, '1': 1,
+    '二': 2, '弐': 2, '２': 2, '2': 2,
+    '三': 3, '参': 3, '３': 3, '3': 3,
+    '四': 4, '肆': 4, '４': 4, '4': 4,
+    '五': 5, '伍': 5, '５': 5, '5': 5,
+    '六': 6, '陸': 6, '６': 6, '6': 6,
+    '七': 7, '漆': 7, '７': 7, '7': 7,
+    '八': 8, '捌': 8, '８': 8, '8': 8,
+    '九': 9, '玖': 9, '９': 9, '9': 9,
+  };
+  // powers that stack inside a group
+  const small$1 = { '十': 10, '拾': 10, '百': 100, '佰': 100, '千': 1000, '仟': 1000 };
+  // powers that close a group off
+  const large$1 = { '万': 1e4, '萬': 1e4, '億': 1e8, '兆': 1e12, '京': 1e16 };
+
+  const isNumeral = function (c) {
+    return digits[c] !== undefined || small$1[c] !== undefined || large$1[c] !== undefined
+  };
+
+  // a whole number - 二十三, 23, ２３
+  const toInteger = function (str) {
+    if (!str) {
+      return null
+    }
+    let total = 0;    // everything closed off by 万/億/兆
+    let section = 0;  // the current group, below 10,000
+    let current = 0;  // the digits seen since the last power
+    let seen = false;
+
+    for (let i = 0; i < str.length; i += 1) {
+      const c = str[i];
+      if (digits[c] !== undefined) {
+        // 15 and １５ are positional, so keep multiplying up
+        current = Number(current * 10) + Number(digits[c]);
+        seen = true;
+        continue
+      }
+      if (small$1[c] !== undefined) {
+        // 十 on its own is 10, not 0
+        section += (current === 0 ? 1 : current) * small$1[c];
+        current = 0;
+        seen = true;
+        continue
+      }
+      if (large$1[c] !== undefined) {
+        // a bare 万 is 10,000 - but 五十万 is 50×10,000, not 51×10,000
+        const group = section + current;
+        total += (group === 0 ? 1 : group) * large$1[c];
+        section = 0;
+        current = 0;
+        seen = true;
+        continue
+      }
+      return null // not a numeral
+    }
+    if (!seen) {
+      return null
+    }
+    return total + section + current
+  };
+
+  // the marks that can sit between a number and its decimals -
+  // 1.5, １．５, 一・五, and 一点五 as it's read aloud
+  const isDecimalPoint = (c) => c === '.' || c === '．' || c === '・' || c === '点';
+
+  // the decimals are read out digit-by-digit - 〇・二五, never 〇・二十五
+  const isDigits = function (str) {
+    for (let i = 0; i < str.length; i += 1) {
+      if (digits[str[i]] === undefined) {
+        return false
+      }
+    }
+    return str.length > 0
+  };
+
+  /** parse a japanese numeral - returns null if the string isn't one */
+  const toNumber = function (str) {
+    if (!str || typeof str !== 'string') {
+      return null
+    }
+    // 1,000 and １，０００ - the comma is only there to be read
+    str = str.replace(/([0-9０-９])[,，](?=[0-9０-９]{3})/g, '$1');
+    // 一・五 - a whole number, one decimal point, then plain digits
+    for (let i = 0; i < str.length; i += 1) {
+      if (!isDecimalPoint(str[i])) {
+        continue
+      }
+      const whole = toInteger(str.slice(0, i));
+      let decimals = str.slice(i + 1);
+      // 1.5万 is 15,000 - the 万 multiplies all of it
+      let end = decimals.length;
+      while (end > 0 && large$1[decimals[end - 1]] !== undefined) {
+        end -= 1;
+      }
+      const unit = decimals.slice(end);
+      decimals = decimals.slice(0, end);
+      if (whole === null || !isDigits(decimals)) {
+        return null
+      }
+      // build it from a string, so 〇・一 is 0.1 and not 0.1000000001
+      const num = Number(whole + '.' + decimals.split('').map(c => digits[c]).join(''));
+      if (unit === '') {
+        return num
+      }
+      // ... and tidy the float - 1.1万 is 11000, not 11000.000000000002
+      return Number((num * toInteger(unit)).toPrecision(15))
+    }
+    return toInteger(str)
+  };
+
+  // a run of kanji is one word, unless we can account for every part of it.
+  //
+  // single kanji are nearly all words in their own right - 国, 人, 本 - so
+  // matching them greedily shatters any compound that isn't in the lexicon:
+  // 京都 → 京|都,  外国人参政権 → 外|国|人|参|政権.
+  // a compound left whole is a coarse answer.  a compound cut in the wrong
+  // places is a wrong one, and nothing downstream can repair it.
+  //
+  // so a run is only split when *known words of two or more kanji* cover all
+  // of it - 自然|言語|処理.  a single kanji may only stand alone where it is
+  // reliably a word:
+  //   - a number, and the counter after it     二十三|人,  令和|六|年
+  //   - a pronoun                              昨日|彼|は
+  //   - straight after a time-word             今日|本|を
+  //   - an honorific, closing the run          田中|様
+  //   - in front of a verb or adjective        雨|降る,  京都|行きます
+
+  const hasWord$1 = Object.prototype.hasOwnProperty;
+  const isWord = (lexicon, str) => hasWord$1.call(lexicon, str);
+
+  const hasTag$1 = function (lexicon, str, want) {
+    const tags = lexicon[str];
+    if (typeof tags === 'string') {
+      return want.has(tags.replace(/^#/, ''))
+    }
+    return Array.isArray(tags) && tags.some(t => want.has(t))
+  };
+  const timeTags = new Set(['Date', 'Time', 'WeekDay', 'Season', 'AmPm', 'Duration']);
+  const placeTags = new Set(['City', 'Country']);
+  const negators = new Set('不無未非');
+  // 東京 + 都, 大阪 + 府, 京都 + 市, 中国 + 人 - what a place-name can end in
+  const placeSuffix = new Set('都府県市区町村駅港人語製産内');
+  const pronoun = new Set(['Pronoun']);
+  const honorific = new Set(['Honorific']);
+
+  // 京 is 10^16, but it never begins a number - 京都 is a city
+  const startsNumber = (c) => isNumeral(c) && c !== '京';
+
+  // where does the run of kanji beginning at i end?
+  const runEnd = function (txt, i) {
+    let end = i;
+    while (end < txt.length) {
+      // 𠮷 is two units long
+      const c = charAt(txt, end);
+      if (!isKanji(c)) {
+        break
+      }
+      end += c.length;
+    }
+    return end
+  };
+
+  // no word begins with one of these, so no word ends just before one -
+  // 学生じゃない is not 学 + 生じ (生じる) + ゃない
+  const cantStart$1 = new Set('ぁぃぅぇぉっゃゅょゎんー');
+
+  // 東京大学行きます - the last kanji of a run may belong to a word that
+  // carries on into the kana.  list them, earliest (so, longest) first.
+  const findTails = function (txt, start, end, lexicon, maxLen) {
+    const tails = [];
+    for (let s = start; s < end; s += 1) {
+      const max = Math.min(maxLen, txt.length - s);
+      for (let len = max; len > end - s; len -= 1) {
+        const str = txt.substr(s, len);
+        if (isWord(lexicon, str) && !cantStart$1.has(txt[s + len])) {
+          tails.push({ at: s, word: str });
+          break
+        }
+      }
+      // 勉強しなければ - a known verb, in a form the lexicon doesn't list
+      const last = tails[tails.length - 1];
+      const listed = last !== undefined && last.at === s ? s + last.word.length : end;
+      const str = verbRule(txt, s, lexicon, listed);
+      if (str !== null) {
+        if (last !== undefined && last.at === s) {
+          tails.pop();
+        }
+        tails.push({ at: s, word: str });
+      }
+    }
+    return tails
+  };
+
+  // split txt[start, end) into known pieces, using as few as possible.
+  // returns null if some part of it can't be accounted for.
+  const cover = function (txt, start, end, lexicon, first = 'start') {
+    const memo = {};
+    const walk = function (p, prev) {
+      if (p === end) {
+        return []
+      }
+      const key = p + prev;
+      if (memo[key] !== undefined) {
+        return memo[key]
+      }
+      let best = null;
+      const consider = function (piece, type) {
+        const rest = walk(p + piece.length, type);
+        if (rest !== null && (best === null || rest.length + 1 < best.length)) {
+          best = [piece].concat(rest);
+        }
+      };
+      // known words, of two or more kanji
+      for (let j = end; j >= p + 2; j -= 1) {
+        const str = txt.slice(p, j);
+        if (isWord(lexicon, str)) {
+          if (prev === 'number') {
+            // 1|時間|半
+            consider(str, 'counter');
+          } else if (j < end && placeSuffix.has(txt[j]) && hasTag$1(lexicon, str, placeTags)) {
+            consider(str + txt[j], 'word');
+            consider(str, 'word');
+          } else {
+            consider(str, hasTag$1(lexicon, str, timeTags) ? 'time' : 'word');
+          }
+        }
+      }
+      // a whole number - 二十三
+      if (prev !== 'number' && startsNumber(txt[p])) {
+        let j = p + 1;
+        while (j < end && isNumeral(txt[j])) {
+          j += 1;
+        }
+        consider(txt.slice(p, j), 'number');
+      }
+      // one kanji, on its own
+      const c = txt[p];
+      if (c === '第' && p + 1 < end && startsNumber(txt[p + 1])) {
+        // 第|三|回
+        consider(c, 'single');
+      } else if (c === '何' && prev !== 'number') {
+        // 何|冊 - 'how many' stands in for a number
+        consider(c, 'number');
+      } else if (c === '半' && prev === 'counter') {
+        // 一|時間|半
+        consider(c, 'single');
+      } else if (isWord(lexicon, c) && !startsNumber(c)) {
+        const next = txt[p + 1];
+        if (prev === 'number' || prev === 'counter') {
+          // 三|人,  五|日|間
+          consider(c, prev === 'number' ? 'counter' : 'single');
+        } else if (prev === 'time' || hasTag$1(lexicon, c, pronoun)) {
+          consider(c, 'single');
+        } else if (p + 1 < end && startsNumber(next)) {
+          // 第|三|回
+          consider(c, 'single');
+        } else if (p === end - 1 && prev === 'word' && hasTag$1(lexicon, c, honorific)) {
+          consider(c, 'single');
+        }
+      }
+      memo[key] = best;
+      return best
+    };
+    return walk(start, first)
+  };
+
+  // the part of a run that isn't an inflected word's stem
+  const splitBody = function (txt, start, end, lexicon) {
+    // is this the counter of a number written in digits? - 3時間
+    const first = isNumeral(txt[start - 1] || '') ? 'number' : 'start';
+    if (end - start === 0) {
+      return []
+    }
+    if (end - start === 1) {
+      return [txt[start]]
+    }
+    const found = cover(txt, start, end, lexicon, first);
+    if (found !== null) {
+      return found
+    }
+    // 100|円|玉 - the lexicon knows every counter
+    if (first === 'number' && isWord(lexicon, txt[start])) {
+      return [txt[start]].concat(splitBody(txt, start + 1, end, lexicon))
+    }
+    // a number is still a number, whatever comes after it - 三匹目
+    if (startsNumber(txt[start])) {
+      let j = start + 1;
+      while (j < end && isNumeral(txt[j])) {
+        j += 1;
+      }
+      if (j < end) {
+        const rest = cover(txt, j, end, lexicon);
+        // 三|匹|目 - the lexicon knows every counter
+        if (rest === null && isWord(lexicon, txt[j])) {
+          return [txt.slice(start, j), txt[j]].concat(splitBody(txt, j + 1, end, lexicon))
+        }
+        return [txt.slice(start, j)].concat(rest || [txt.slice(j, end)])
+      }
+    }
+    // an unknown compound stays whole
+    return [txt.slice(start, end)]
+  };
+
+  const MAX_OKURI$1 = 6;
+
+  // 手紙届きました - 届く isn't in the lexicon, but its ending gives it away.
+  // is the last kanji of this run the stem of a verb we don't know?
+  const isUnknownStem = function (txt, end, lexicon) {
+    const stem = txt[end - 1];
+    if (isLowSurrogate(stem)) {
+      return false
+    }
+    if (isWord(lexicon, stem) || cantStart$1.has(txt[end]) || !canBeOkurigana(txt.slice(end, end + 2))) {
+      return false
+    }
+    let stop = end;
+    while (stop < txt.length && stop - end < MAX_OKURI$1 && isHiragana(txt[stop])) {
+      stop += 1;
+    }
+    for (let j = stop; j >= end + 2; j -= 1) {
+      if (deconjugate(txt.slice(end - 1, j))) {
+        return true
+      }
+    }
+    return false
+  };
+
+  /**
+   * segment the kanji run that begins at i.
+   * returns null when there's no run here (fewer than two kanji), or the
+   * pieces and where they end - which may be past the run, in the kana.
+   */
+  const kanjiRun = function (txt, i, lexicon, maxLen) {
+    const end = runEnd(txt, i);
+    if (end - i < 2) {
+      return null
+    }
+    const tails = findTails(txt, i, end, lexicon, maxLen);
+    let tail = tails[0];
+    // if the run is made of known words, a tail may not cut one in half -
+    // 学生|じゃない, not 学|生じ|ゃない
+    const whole = cover(txt, i, end, lexicon);
+    if (whole !== null) {
+      const edges = new Set();
+      let at = i;
+      whole.forEach(str => {
+        edges.add(at);
+        at += str.length;
+      });
+      tail = tails.find(o => edges.has(o.at));
+    }
+    if (tail === undefined) {
+      // leave an unknown verb's stem on its own, to collect its okurigana later
+      if (whole === null && isUnknownStem(txt, end, lexicon)) {
+        return { pieces: splitBody(txt, i, end - 1, lexicon).concat(txt[end - 1]), end }
+      }
+      return { pieces: splitBody(txt, i, end, lexicon), end }
+    }
+    // 不適切に - 不 turns the word after it around, and can't be left on its own
+    if (tail.at === i + 1 && negators.has(txt[i])) {
+      return { pieces: [txt.slice(i, end)], end }
+    }
+    const pieces = splitBody(txt, i, tail.at, lexicon);
+    pieces.push(tail.word);
+    return { pieces, end: tail.at + tail.word.length }
+  };
+
+  // 複合動詞 - a verb's stem, and a second verb that finishes it off.
+  // 走り出す 'start running', 食べ始める 'begin to eat', 飲みすぎる 'drink too much'.
+  // the pair is one verb, and it conjugates on its second half.
+  //
+  // only a small set of verbs do this freely - these are them:
+  const second = new Set([
+    '出す', '始める', '始まる', '続ける', '続く', '終わる', '終える', '過ぎる', 'すぎる',
+    '込む', '合う', '合わせる', '直す', '切る', '切れる', '掛ける', 'かける', '上げる', '上がる',
+    '入れる', '付ける', 'つける', '回る', '回す', '替える', '換える', '返す', '返る', '取る',
+    '忘れる', '慣れる', '損なう', '尽くす', '抜く', '通す', '歩く', '飛ばす', '倒す',
+  ]);
+
+  const isSecondVerb = (dict) => second.has(dict);
+
+  // lowest-cost segmentation.
+  //
+  // this used to take the longest lexicon-word at each position, and never look
+  // back.  that can't recover from a bad first choice -
+  //   きょうはいいてんきです → きょう|はい|いて|んき|です
+  // - so several passes ran afterwards, to repair what it got wrong.
+  //
+  // now every way of cutting the text up is given a cost, and the cheapest one
+  // wins.  the costs are small and hand-set - there's no corpus behind them:
+  //   - a known word costs about 1, so fewer, longer words are preferred
+  //   - a stretch of kana we don't know costs more the longer it is - cheaper
+  //     than shattering it into particles, dearer than the real words inside it
+  //   - a particle somewhere a particle can't go costs extra
+  //
+  // kanji compounds are not weighed here.  ./kanji-run.js decides those.
+
+
+  const hasWord = Object.prototype.hasOwnProperty;
+
+  // ---- costs ----
+  const WORD = 1; // a known word
+  const LOOSE = 1.2; // て, ば, だ, ん - known, but they belong on the end of something
+  const STRAY = 1.5; // one unknown character - a letter, a digit, a katakana
+  const STRAY_KANA = 3; // one unknown hiragana - nearly always a wrong cut
+  // an unknown kana word, by its length - てんき is 3.
+  // each kana costs more than its share of a known word would, so it can't
+  // swallow the words around it - がくせい|です.  two kana are dear, because
+  // they could be two particles - での.  long ones are dearer still, because
+  // they're probably two words and a particle - なまえ|は|たなか
+  const UNKNOWN = [0, 0, 2.4, 3, 3.7, 4.8, 6, 7.2];
+  const VERB = 1.3; // an unknown kanji and a verb-ending - 届きました
+  const GERUND = 0.95; // a て-form - 開けて|も, rather than 開け|ても
+  const RULE = 1.1; // a known verb, with an ending the lexicon doesn't list - 行かなければ
+  const LEAD = 1.2; // an unknown word with a particle on the front - 経験|に|つながる
+  const TRAIL = 0.5; // …or on the end - ひらがな|と.  but names end this way too - たなか
+  const MISPLACED = 1.5; // a particle that can't follow the one before it
+  const OPENER = 1; // a particle beginning the text
+  const AFTER_FINAL = 0.5; // something following ね or よ
+  const INTERJECTION = 1; // はい or うん in the middle of things - きょう|は|いい, not きょう|はい|い..
+
+  const MAX_KANA = UNKNOWN.length - 1; // beyond this, unknown kana really is several words
+  const MAX_OKURI = 6;
+
+  // no word begins with one of these
+  const cantStart = new Set('ぁぃぅぇぉっゃゅょゎんー');
+  // …and nothing ends just before one of these
+  const cantFollow = new Set('ぁぃぅぇぉっゃゅょゎー');
+  // a case-particle on the end of an unknown word probably isn't part of it
+  const edgeParticle = new Set('はがをにへともので');
+  // には, にも, での, とか
+  const afterParticle = new Set('はものか');
+  // のは, のが, のを - の turns what's before it into a noun
+  const afterNo = new Set('はがをにでもかとだよねさ');
+
+  const particleTag = /Particle$/;
+
+  const tagsOf = function (lexicon, str) {
+    const tags = lexicon[str];
+    return typeof tags === 'string' ? [tags] : tags || []
+  };
+
+  // what sort of word is this, as far as its neighbour is concerned?
+  //  no - の,  final - ね/よ/な,  particle - any other 助詞,  other
+  const getKind = function (lexicon, str) {
+    if (str === 'の') {
+      return 'no'
+    }
+    const tags = tagsOf(lexicon, str);
+    if (str.length === 1 && tags.includes('SentenceParticle')) {
+      return 'final'
+    }
+    // だけ and から can be followed by anything, so only the one-kana particles count
+    if (str.length === 1 && tags.some(t => particleTag.test(t))) {
+      return 'particle'
+    }
+    return 'other'
+  };
+
+  // is a hiragana run - ー may lengthen it, らーめん
+  const isKana = (c, isFirst) => isHiragana(c) || (c === 'ー' && true);
+  // …and so may a wave-dash, when there's more of the word to come - すご〜い
+  const isWave = (txt, i) => (txt[i] === '〜' || txt[i] === '~') && isHiragana(txt[i - 1] || '') && isHiragana(txt[i + 1] || '');
+
+  // things that are one word, whatever punctuation is inside them.
+  // the text here is plain-width, so these are all ascii
+  const patterns = [
+    /https?:\/\/[\w\-.~:/?#[\]@!$&'()*+,;=%]+/y, // a url
+    /www\.[\w-]+(?:\.[\w-]+)+[\w\-.~:/?#[\]@!$&'()*+,;=%]*/y,
+    /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/y, // an email
+    /\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\d,])/y, // 1,000,000
+    /\d{1,4}[/-]\d{1,2}[/-]\d{1,4}(?![\d/-])/y, // 2024/01/05
+    /\d{2,5}-\d{1,4}-\d{3,4}(?![\d-])/y, // 03-1234-5678
+    /\d{3}-\d{4}(?![\d-])/y, // 100-0001
+    /\d+\/\d+(?![\d/])/y, // 1/2
+    /\d{1,2}:\d{2}(?::\d{2})?(?![\d:])/y, // 10:30
+    /[a-z](?:\+\+|#)(?![a-z0-9])/iy, // C++, C#
+    /[a-z]+(?:[-'’.&][a-z0-9]+)+/iy, // Wi-Fi, COVID-19, U.S.A, don't
+  ];
+  // a url can't end in a full-stop or a bracket - that's the sentence's
+  const urlEnd = /[.,;:!?)\]'"]+$/;
+  const startsPattern = /[a-z0-9]/i;
+
+  const findPattern = function (txt, i) {
+    if (!startsPattern.test(txt[i]) || startsPattern.test(txt[i - 1] || '')) {
+      return null
+    }
+    for (let k = 0; k < patterns.length; k += 1) {
+      patterns[k].lastIndex = i;
+      const m = patterns[k].exec(txt);
+      if (m !== null) {
+        return k < 3 ? m[0].replace(urlEnd, '') : m[0]
+      }
+    }
+    return null
+  };
+
+  // the verb beginning at i, if it's one that finishes off another verb's stem
+  const secondVerb = function (txt, i, lexicon, maxLen) {
+    const max = Math.min(maxLen, txt.length - i);
+    for (let len = max; len > 1; len -= 1) {
+      const str = txt.substr(i, len);
+      if (hasWord.call(lexicon, str) && !cantFollow.has(txt[i + len]) && isSecondVerb(roots[str] || str)) {
+        return str
+      }
+    }
+    return null
+  };
+
+  /** every word that could begin at i */
+  const getEdges = function (txt, i, lexicon, maxLen) {
+    // two or more kanji in a row are decided as a unit
+    const run = kanjiRun(txt, i, lexicon, maxLen);
+    if (run !== null) {
+      return [{ end: run.end, pieces: run.pieces, cost: run.pieces.length, kind: 'other' }]
+    }
+    const edges = [];
+    // one whole character - 𠮷 and 😀 are two units long
+    const c = charAt(txt, i);
+    const found = findPattern(txt, i);
+    if (found !== null) {
+      return [{ end: i + found.length, pieces: [found], cost: WORD, kind: 'other' }]
+    }
+    // an emoji, with any skin-tones and joiners it has - 👨‍👩‍👧 is one
+    if (isEmoji(c)) {
+      let end = i + c.length;
+      while (end < txt.length) {
+        const next = charAt(txt, end);
+        if (!isEmoji(next) && !isEmojiJoiner(next)) {
+          break
+        }
+        end += next.length;
+      }
+      return [{ end, pieces: [txt.slice(i, end)], cost: WORD, kind: 'other' }]
+    }
+    // a latin word is one word.  compromise's lexicon has english abbreviations
+    // in it - dec, al, ma - which are not to be found inside 'decimal'
+    if (isAscii(c)) {
+      let end = i + 1;
+      while (end < txt.length && isAscii(txt[end])) {
+        end += 1;
+      }
+      // Tシャツ, Jリーグ - one letter, and the katakana it names
+      if (end === i + 1) {
+        while (end < txt.length && (isKatakana(txt[end]) || (txt[end] === 'ー' && end > i + 1))) {
+          end += 1;
+        }
+      }
+      return [{ end, pieces: [txt.slice(i, end)], cost: WORD, kind: 'other' }]
+    }
+    const max = Math.min(maxLen, txt.length - i);
+    // known words
+    for (let len = max; len > 1; len -= 1) {
+      const str = txt.substr(i, len);
+      if (hasWord.call(lexicon, str) && !cantFollow.has(txt[i + len])) {
+        const tags = tagsOf(lexicon, str);
+        const isExpression = tags.includes('Expression');
+        const cost = tags.includes('Gerund') ? GERUND : WORD;
+        edges.push({ end: i + len, pieces: [str], cost, kind: getKind(lexicon, str), isExpression });
+        // 走り + 出した - a verb's stem, and a second verb, are one verb
+        if (tags.includes('VerbStem')) {
+          const second = secondVerb(txt, i + len, lexicon, maxLen);
+          if (second !== null) {
+            edges.push({ end: i + len + second.length, pieces: [str + second], cost: WORD, kind: 'other' });
+          }
+        }
+      }
+    }
+    const anyWords = edges.length > 0;
+    // a known verb, in a form we haven't listed
+    if (isKanji(c) || anyWords) {
+      const str = verbRule(txt, i, lexicon);
+      if (str !== null) {
+        edges.push({ end: i + str.length, pieces: [str], cost: RULE, kind: 'other' });
+      }
+    }
+    // one character
+    const known = hasWord.call(lexicon, c);
+    let kind = known ? getKind(lexicon, c) : 'other';
+    let cost = isHiragana(c) ? STRAY_KANA : STRAY;
+    if (known) {
+      cost = isHiragana(c) && kind === 'other' ? LOOSE : WORD;
+    }
+    const single = known && isHiragana(c) && kind !== 'other';
+    // な only ends a sentence at the end - anywhere else it joins an adjective
+    // to its noun, 静か|な|部屋, and what follows it is no surprise
+    if (c === 'な' && i + 1 < txt.length) {
+      kind = 'other';
+    }
+    edges.push({ end: i + c.length, pieces: [c], cost, kind, single });
+    // a stretch of kana that isn't in the lexicon - a name, or a word we're missing
+    // (バズ|って - a loanword can take a verb-ending, which begins with っ)
+    const afterLoan = c === 'っ' && i > 0 && !isHiragana(txt[i - 1]);
+    if (isHiragana(c) && (!cantStart.has(c) || afterLoan) && c !== 'を') {
+      for (let len = 2; len <= MAX_KANA && i + len <= txt.length; len += 1) {
+        const last = txt[i + len - 1];
+        // を is only ever a particle, so it's a hard word-boundary
+        if ((!isKana(last) && !isWave(txt, i + len - 1)) || last === 'を') {
+          break
+        }
+        const str = txt.substr(i, len);
+        // no word ends in a っ
+        if (hasWord.call(lexicon, str) || cantFollow.has(txt[i + len]) || last === 'っ') {
+          continue
+        }
+        let n = UNKNOWN[len];
+        if (edgeParticle.has(last)) {
+          n += TRAIL;
+        }
+        edges.push({ end: i + len, pieces: [str], cost: n, kind: 'other', unknown: true });
+      }
+    }
+    // an unknown kanji, and the verb-ending after it - 含 + まれている.
+    // if we know any word that starts here - 読んで - then it isn't unknown
+    if (isKanji(c) && !known && !anyWords) {
+      let stop = i + c.length;
+      while (stop < txt.length && stop - i <= MAX_OKURI && isHiragana(txt[stop])) {
+        stop += 1;
+      }
+      for (let j = stop; j >= i + c.length + 2; j -= 1) {
+        const str = txt.slice(i, j);
+        if (hasWord.call(lexicon, str) || cantFollow.has(txt[j])) {
+          continue
+        }
+        if (canBeOkurigana(txt.slice(i + c.length, j)) && deconjugate(str)) {
+          edges.push({ end: j, pieces: [str], cost: VERB, kind: 'other' });
+          break
+        }
+      }
+    }
+    return edges
+  };
+
+  /** what does it cost to put this word after that sort of word? */
+  const fit = function (prev, edge, txt, i) {
+    const c = txt[i];
+    // a lone particle
+    if (edge.single === true) {
+      if (prev === 'start') {
+        // a particle can't begin a clause - unless it's all there is
+        return edge.end === txt.length ? 0 : OPENER
+      }
+      if (prev === 'particle') {
+        return afterParticle.has(c) ? 0 : MISPLACED
+      }
+      if (prev === 'no') {
+        return afterNo.has(c) ? 0 : MISPLACED
+      }
+      if (prev === 'final') {
+        // よ|ね, か|な
+        if (edge.kind === 'final') {
+          return 0
+        }
+        return afterParticle.has(c) ? AFTER_FINAL : MISPLACED
+      }
+      return 0
+    }
+    // 「経験につながる」 is 経験|に|つながる - but は|がくせい is fine
+    if (edge.unknown === true && prev === 'other' && edgeParticle.has(c)) {
+      return LEAD
+    }
+    if (edge.isExpression === true && prev !== 'start') {
+      return INTERJECTION
+    }
+    if (prev === 'final' && edge.kind === 'other') {
+      return AFTER_FINAL
+    }
+    return 0
+  };
+
+  const kinds = ['start', 'other', 'particle', 'no', 'final'];
+
+  const splitUp = function (txt, lexicon, maxLen) {
+    const len = txt.length;
+    // best[position][kind-of-the-last-word] = { cost, from, kind, pieces }
+    const best = [];
+    for (let i = 0; i <= len; i += 1) {
+      best.push({});
+    }
+    best[0].start = { cost: 0 };
+    for (let i = 0; i < len; i += 1) {
+      const here = kinds.filter(k => best[i][k] !== undefined);
+      if (here.length === 0) {
+        continue
+      }
+      const edges = getEdges(txt, i, lexicon, maxLen);
+      for (let e = 0; e < edges.length; e += 1) {
+        const edge = edges[e];
+        for (let k = 0; k < here.length; k += 1) {
+          const cost = best[i][here[k]].cost + edge.cost + fit(here[k], edge, txt, i);
+          const old = best[edge.end][edge.kind];
+          if (old === undefined || cost < old.cost) {
+            best[edge.end][edge.kind] = { cost, from: i, kind: here[k], pieces: edge.pieces };
+          }
+        }
+      }
+    }
+    // walk back along the cheapest path
+    let node = null;
+    kinds.forEach(k => {
+      const found = best[len][k];
+      if (found !== undefined && found.pieces && (node === null || found.cost < node.cost)) {
+        node = found;
+      }
+    });
+    const out = [];
+    while (node && node.pieces) {
+      out.push(node.pieces);
+      node = best[node.from][node.kind];
+    }
+    return out.reverse().flat()
+  };
+
+  // suffixes that belong to the word in front of them
+  const suffixes = new Set(['たち', '達']);
+  // honorific prefixes that belong to the word behind them
+  const prefixes = new Set(['お', 'ご', '御']);
+
+  // アメリカ + 人, フランス + 語
+  const ofCountry = new Set(['人', '語', '製', '産']);
+  const isCountry = function (lexicon, str) {
+    const tags = lexicon[str];
+    return tags === 'Country' || (Array.isArray(tags) && tags.includes('Country'))
+  };
+  const allKatakana = (str) => str.length > 1 && str.split('').every(c => isKatakana(c) || c === 'ー');
+
+  // two unknown characters may only merge if they're the same script.
+  // 'kanji then hiragana' used to merge too, which glued particles onto nouns.
+  const mergeTypes = function (a, b) {
+    return a === b && a !== 'punctuation' && a !== 'other'
+  };
+
+  // an unknown kanji run longer than this is almost certainly two words.
+  // katakana has no such limit - ニュージーランド is one word.
+  const MAX_RUN = 4;
+  const runLimit = (type) => (type === 'kanji' || type === 'hiragana' ? MAX_RUN : Infinity);
+
+  /** glue neighbouring unknown characters into plausible words */
+  const joinUp = function (arr, lexicon = lexicon$1) {
+    const out = [];
+    for (let i = 0; i < arr.length; i += 1) {
+      const c = arr[i];
+      if (c === null || c === '') {
+        continue
+      }
+      const last = out[out.length - 1];
+      // 私 + たち,  田中 + さん
+      if (suffixes.has(c) && last && !lexicon[last + c]) {
+        out[out.length - 1] = last + c;
+        continue
+      }
+      // アメリカ + 人
+      if (ofCountry.has(c) && last && isCountry(lexicon, last)) {
+        out[out.length - 1] = last + c;
+        continue
+      }
+      // キャンプ + 用, テレビ + 局 - a lone kanji we don't know, after a loanword, is its suffix
+      const after = arr[i + 1];
+      if (c.length === 1 && isKanji(c) && !lexicon[c] && last && allKatakana(last) && !(after && isKanji(after[0]))) {
+        out[out.length - 1] = last + c;
+        continue
+      }
+      // お + 金,  ご + 飯
+      if (prefixes.has(c) && arr[i + 1] && isKanji(arr[i + 1][0]) && !lexicon[c]) {
+        out.push(c + arr[i + 1]);
+        i += 1;
+        continue
+      }
+      // 第 is the ordinal prefix - 第|三|回 stays apart, so the number can be read
+      if (c.length === 1 && !lexicon[c] && c !== '第') {
+        const type = getType(c);
+        let run = c;
+        // race ahead, joining same-script characters.
+        // a *known* single kanji may join an already-started run (日+本+人),
+        // but never starts one - so 「読んでいる人」 keeps 人 on its own.
+        const limit = runLimit(type);
+        while (run.length < limit && arr[i + 1] !== undefined) {
+          const next = arr[i + 1];
+          if (next.length !== 1 || !mergeTypes(type, getType(next))) {
+            break
+          }
+          if (lexicon[next] && type !== 'kanji') {
+            break
+          }
+          run += next;
+          i += 1;
+        }
+        out.push(run);
+        continue
+      }
+      out.push(c);
+    }
+    return out
+  };
+
+  const allNumeral = function (str) {
+    for (let i = 0; i < str.length; i += 1) {
+      if (!isNumeral(str[i])) {
+        return false
+      }
+    }
+    return str.length > 0
+  };
+
+  // 2,000 and １，２３４．５ - the tokenizer has already made these one word
+  const hasCommas = /^[0-9０-９]{1,3}(?:[,，][0-9０-９]{3})+(?:[.．][0-9０-９]+)?$/;
+  // anything that can sit in a run of numerals - 1億|2,000|万
+  const isPart = (str) => allNumeral(str) || hasCommas.test(str);
+
+  // the decimals of 1.5万 - plain digits, and then the 万 that multiplies them
+  const isDecimals = function (str) {
+    let i = 0;
+    while (i < str.length && isDigits(str[i])) {
+      i += 1;
+    }
+    if (i === 0) {
+      return false
+    }
+    for (let k = i; k < str.length; k += 1) {
+      if (large$1[str[k]] === undefined) {
+        return false
+      }
+    }
+    return true
+  };
+
+  // 1.5, １．５ and 一・五.  「一点五」 is left alone here, because 点 is far more
+  // often a counter - 一点二点 is 'one point, two points'
+  const isPoint = (str) => str === '.' || str === '．' || str === '・';
+
+  /**
+   * 1.5 arrives as 1|.|5, and the full-stop would otherwise be read as
+   * punctuation hanging off the 1.  a number, one point, and a run of plain
+   * digits is one decimal number.
+   * anything with a second point in it is something else - a version (1.2.3),
+   * or a list (一・二・三) - and is left as it was.
+   */
+  const joinDecimals = function (arr) {
+    const out = [];
+    for (let i = 0; i < arr.length; i += 1) {
+      if (!allNumeral(arr[i])) {
+        out.push(arr[i]);
+        continue
+      }
+      // 一点五倍 is 1.5 times - but 点 is a counter far more often than a
+      // decimal point, so only when there's no second one - 一点二点 is
+      // 'one point, two points'
+      if (arr[i + 1] === '点' && isDecimals(arr[i + 2] || '') && arr[i + 3] !== '点' && out[out.length - 1] !== '点') {
+        out.push(arr[i] + arr[i + 1] + arr[i + 2]);
+        i += 2;
+        continue
+      }
+      // how far does this number|point|digits|point|digits chain go?
+      let end = i;
+      while (isPoint(arr[end + 1] || '') && isDecimals(arr[end + 2] || '')) {
+        end += 2;
+      }
+      // 二・二六事件 is the incident of february 26th - a date, not 2.26
+      const isDateName = arr[i + 1] === '・' && (arr[end + 1] || '').startsWith('事件');
+      if (end === i + 2 && !isDateName) {
+        out.push(arr[i] + arr[i + 1] + arr[i + 2]);
+      } else {
+        for (let k = i; k <= end; k += 1) {
+          out.push(arr[k]);
+        }
+      }
+      i = end;
+    }
+    return out
+  };
+
+  /**
+   * 二十三 arrives as 二|十|三, because each of them is a lexicon entry on its own.
+   * a run of numerals is one number.
+   */
+  const joinNumbers = function (arr) {
+    const out = [];
+    for (let i = 0; i < arr.length; i += 1) {
+      if (!isPart(arr[i])) {
+        out.push(arr[i]);
+        continue
+      }
+      let run = arr[i];
+      while (arr[i + 1] !== undefined && isPart(arr[i + 1])) {
+        run += arr[i + 1];
+        i += 1;
+      }
+      out.push(run);
+    }
+    return joinDecimals(out)
+  };
+
+  const maxLen = Object.keys(lexicon$1).reduce((max, w) => Math.max(max, w.length), 1);
+  // a very long 'word' is nearly always two words - cap the lookahead
+  const LOOKAHEAD = Math.min(maxLen, 12);
+
+  const allHiragana = /^[぀-ゟ]+$/;
+
+  // is this nothing but punctuation?
+  const allPunctuation = function (str) {
+    for (let i = 0; i < str.length; i += 1) {
+      const c = charAt(str, i);
+      if (!isPunctuation(c)) {
+        return false
+      }
+      i += c.length - 1;
+    }
+    return str.length > 0
+  };
+
+  // where do the opening brackets on the end of a punctuation run begin? - 。「
+  const openersAt = function (str) {
+    let at = str.length;
+    while (at > 0 && isOpener(str[at - 1])) {
+      at -= 1;
+    }
+    return at
+  };
+
+  // `lexicon` is the live one - ours, plus any words the user has added
+  const tokenize$1 = function (txt, isChunk, lexicon = lexicon$1, maxWord = 0) {
+    // when the writer used a space, that chunk is one word - beginner japanese
+    // is often written 「たろう は のりこ を…」, and 「のりこ」 must not be
+    // greedily read as the particle の plus りこ
+    if (isChunk === true && txt.length <= 6 && allHiragana.test(txt) && !lexicon[txt]) {
+      return [txt]
+    }
+    // find the cheapest way to cut it into words
+    let arr = splitUp(txt, lexicon, Math.max(LOOKAHEAD, maxWord));
+    // join-up neighbouring unknown characters
+    arr = joinUp(arr, lexicon);
+    // 二|十|三 is one number
+    arr = joinNumbers(arr);
+    // give an unknown kanji stem its inflectional tail - 含 + まれている
+    arr = attachOkurigana(arr, lexicon);
+    // punctuation is never its own term - it hangs off the word before it,
+    // except an opening bracket, which hangs off the word after it - 彼は「はい」と
+    const out = [];
+    let carry = '';
+    arr.forEach(str => {
+      if (str === '') {
+        return
+      }
+      if (allPunctuation(str)) {
+        const at = openersAt(str);
+        const open = str.slice(at);
+        str = str.slice(0, at);
+        if (str !== '' && out.length > 0) {
+          out[out.length - 1] += str;
+        } else {
+          carry += str;
+        }
+        carry += open;
+        return
+      }
+      out.push(carry + str);
+      carry = '';
+    });
+    // punctuation with no word after it
+    if (carry !== '') {
+      if (out.length > 0) {
+        out[out.length - 1] += carry;
+      } else {
+        out.push(carry);
+      }
+    }
+    return out
+  };
+
+  // a few words end in a symbol
+  const symbolWord = /^[a-z](?:\+\+|#)$/i;
+
+  // peel the punctuation off both ends of a word
+  const getPunct = function (str) {
+    if (symbolWord.test(str)) {
+      return { pre: 0, post: 0 }
+    }
+    let pre = 0;
+    while (pre < str.length) {
+      const c = charAt(str, pre);
+      if (!isPunctuation(c)) {
+        break
+      }
+      pre += c.length;
+    }
+    let end = str.length;
+    while (end > pre) {
+      // step back a whole character
+      let c = str[end - 1];
+      if (isLowSurrogate(c) && end > 1) {
+        c = str.slice(end - 2, end);
+      }
+      // C++ keeps its symbol
+      if (!isPunctuation(c) || symbolWord.test(str.slice(pre, end))) {
+        break
+      }
+      end -= c.length;
+    }
+    return { pre, post: str.length - end }
+  };
+
+  /**
+   * split some text into terms - { pre, text, post, normal }
+   * the segmenting is done on a plain-width copy of the text, and then every
+   * piece is cut from the original - so `text` is always what was written
+   */
+  const tokenize = function (txt, isChunk, lexicon, maxWord) {
+    const { norm, map } = normalize(txt);
+    const original = (a, b) => (map === null ? txt.slice(a, b) : txt.slice(map[a], map[b]));
+    const terms = [];
+    let at = 0;
+    tokenize$1(norm, isChunk, lexicon, maxWord).forEach(str => {
+      const start = at;
+      const end = at + str.length;
+      at = end;
+      const { pre, post } = getPunct(str);
+      if (pre === str.length) {
+        // punctuation-only - fold it into the term before it
+        if (terms.length > 0) {
+          terms[terms.length - 1].post += original(start, end);
+        }
+        return
+      }
+      terms.push({
+        text: original(start + pre, end - post),
+        normal: norm.slice(start + pre, end - post).toLowerCase(),
+        pre: original(start, start + pre),
+        post: original(end - post, end),
+        tags: new Set(),
+      });
+    });
+    return terms
+  };
+
+  const whitespace = /(\s+)/;
+
+  /**
+   * turn a string into compromise's document format - [[term, term], [term]]
+   *
+   * this replaces compromise's own `fromString`, so that everything which parses
+   * text - nlp(), nlp.tokenize(), .append(), .insertAfter(), .replaceWith() -
+   * gets japanese word-segmentation, and not just a split on whitespace.
+   *
+   * only compromise's sentence-splitter is used.  its word-splitter has
+   * english rules for hyphens, slashes and apostrophes, and we have our own.
+   */
+  const fromString = function (input, world) {
+    const { methods, model } = world;
+    const { splitSentences } = methods.one.tokenize;
+    const lexicon = model.one.lexicon;
+    // user-given words can be longer than our own lookahead
+    const maxWord = model.one.maxWord || 0;
+    input ||= '';
+    return splitSentences(input, world).map(txt => {
+      // [word, space, word, space, word]
+      const parts = txt.split(whitespace);
+      // if the sentence has spaces in it, they're real word-boundaries
+      const spaced = parts.filter((str, i) => i % 2 === 0 && str !== '').length > 1;
+      const out = [];
+      // punctuation, or whitespace, with no word before it yet
+      let carry = '';
+      parts.forEach((str, i) => {
+        if (str === '') {
+          return
+        }
+        const last = out[out.length - 1];
+        if (i % 2 === 1) {
+          // whitespace
+          if (last) {
+            last.post += str;
+          } else {
+            carry += str;
+          }
+          return
+        }
+        // japanese mostly doesn't use whitespace, so every chunk still needs splitting
+        const terms = tokenize(str, spaced, lexicon, maxWord);
+        if (terms.length === 0) {
+          // nothing but punctuation - ' - '
+          if (last) {
+            last.post += str;
+          } else {
+            carry += str;
+          }
+          return
+        }
+        terms[0].pre = carry + terms[0].pre;
+        carry = '';
+        terms.forEach(term => out.push(term));
+      });
+      // a sentence with no words in it at all
+      if (out.length === 0 && carry.trim() !== '') {
+        const [, pre, text, post] = carry.match(/^(\s*)([\s\S]*?)(\s*)$/);
+        out.push({ text, normal: text, pre, post, tags: new Set() });
+      }
+      return out
+    })
+  };
+
+  // compromise puts a space between the words it inserts and their neighbours -
+  // 'walks' + 'quickly' → 'walks quickly'.  japanese has no space there, so
+  // 東京 + や京都 must come out as 東京や京都, and not 「東京や京都 に」.
+
+  const japanese = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}ー、-〟＀-￯]/u;
+  const endSpace = / $/;
+
+  const isJapanese = (c) => c !== undefined && c !== '' && japanese.test(c);
+
+  // did the given words bring their own trailing space with them?
+  const ownSpace = function (input) {
+    if (typeof input === 'string') {
+      return /\s$/.test(input)
+    }
+    if (input && input.isView) {
+      const terms = input.docs[0] || [];
+      const last = terms[terms.length - 1];
+      return !last || /\s$/.test(last.post)
+    }
+    return true
+  };
+
+  // 「たろう は のりこ を…」 is written with spaces, on purpose
+  const isSpaced = function (terms) {
+    return terms.slice(0, -1).some(t => /\s/.test(t.post))
+  };
+
+  const lastChar = (term) => {
+    const str = term.text + term.post.replace(endSpace, '');
+    return [...str].pop()
+  };
+  const firstChar = (term) => [...(term.pre + term.text)][0];
+
+  const wrapInsert = function (fn) {
+    return function (input, opts) {
+      const document = this.document;
+      // remember how things were, in the sentences we're about to change
+      const before = new Map();
+      const spaced = new Set();
+      const touched = [...new Set(this.fullPointer.map(p => p[0]))];
+      touched.forEach(n => {
+        const terms = document[n] || [];
+        terms.forEach(t => before.set(t, t.post));
+        if (isSpaced(terms)) {
+          spaced.add(n);
+        }
+      });
+      const keepNew = ownSpace(input);
+      const res = fn.call(this, input, opts);
+      touched.forEach(n => {
+        if (spaced.has(n)) {
+          return
+        }
+        const terms = document[n] || [];
+        terms.forEach((term, i) => {
+          if (!endSpace.test(term.post)) {
+            return
+          }
+          // was this space put here by the insert?
+          const isOld = before.has(term);
+          if (isOld && endSpace.test(before.get(term))) {
+            return
+          }
+          if (!isOld && keepNew) {
+            return
+          }
+          // latin words still want their space - 'Google Maps'
+          const next = terms[i + 1];
+          if (isJapanese(lastChar(term)) || (next && isJapanese(firstChar(next)))) {
+            term.post = term.post.replace(endSpace, '');
+          }
+        });
+      });
+      return res
+    }
+  };
+
+  const api$3 = function (View) {
+    const insertAfter = wrapInsert(View.prototype.insertAfter);
+    const insertBefore = wrapInsert(View.prototype.insertBefore);
+    View.prototype.insertAfter = insertAfter;
+    View.prototype.insertBefore = insertBefore;
+    View.prototype.append = insertAfter;
+    View.prototype.insert = insertAfter;
+    View.prototype.prepend = insertBefore;
   };
 
   // import unicode from './unicode.js'
   // import contractions from './contractions.js'
 
+  // the longest word in a user-given lexicon, so the segmenter can look that far ahead
+  const trackLength = function (nlp) {
+    const addWords = nlp.addWords;
+    nlp.addWords = function (words, isFrozen) {
+      const model = this.world().model;
+      Object.keys(words || {}).forEach(w => {
+        if (w.length > (model.one.maxWord || 0)) {
+          model.one.maxWord = w.length;
+        }
+      });
+      return addWords.call(this, words, isFrozen)
+    };
+  };
+
   var tokenizer = {
-    // mutate: (world) => {
-    //   world.model.one.unicode = unicode
-    //   world.model.one.contractions = contractions
-    // },
-    methods: {
-      toTerms: tokenize$1
-    }
+    mutate: (world, nlp) => {
+      //   world.model.one.unicode = unicode
+      //   world.model.one.contractions = contractions
+      // japanese sentence-boundary rules
+      world.methods.one.tokenize.splitSentences = wrap(world.methods.one.tokenize.splitSentences);
+      world.methods.one.tokenize.isSentence = wrapIsSentence(world.methods.one.tokenize.isSentence);
+      // japanese word-segmentation, for anything that parses a string
+      world.methods.one.tokenize.fromString = fromString;
+      trackLength(nlp);
+    },
+    api: api$3
   };
 
   // https://stackoverflow.com/questions/9781218/how-to-change-node-jss-console-font-color
@@ -12091,6 +13834,11 @@ designate
         if (term.root) {
           return
         }
+        // a dictionary-form is its own root - 入れる is a verb, and not only 'can enter'
+        if (term.tags.has('Infinitive')) {
+          term.root = term.text;
+          return
+        }
         if (roots[term.text] !== undefined) {
           term.root = roots[term.text];
           return
@@ -12104,7 +13852,8 @@ designate
         if (term.tags.has('Verb')) {
           const found = deconjugate(term.text, isKnown$1);
           if (found) {
-            term.root = found.root;
+            // 食べさせられたくなかった → 食べさせられる → 食べる
+            term.root = roots[found.root] || found.root;
             return
           }
         }
@@ -12114,767 +13863,24 @@ designate
     return view
   };
 
-  const methods = { debug };
-
-  const api$2 = function (View) {
-    Object.assign(View.prototype, methods);
-  };
-  var output = {
-    compute: { english: addEnglish, root: addRoot },
-    api: api$2
-  };
-
-  const entity = ['Person', 'Place', 'Organization'];
-
-  var nouns$1 = {
-    Noun: {
-      aliases: [null, '名詞'],
-      not: ['Verb', 'Adjective', 'Adverb', 'Value', 'Determiner'],
-    },
-
-    Topic: {
-      aliases: [null, '主題'],
-      is: 'Noun',
-    },
-    Object: {
-      aliases: [null, '目的語'],
-      is: 'Noun',
-    },
-    Singular: {
-      aliases: [null, '単数'],
-      is: 'Noun',
-      not: ['Plural'],
-    },
-    ProperNoun: {
-      aliases: [null, '固有名詞'],
-      is: 'Noun',
-    },
-    Person: {
-      aliases: [null, '人名'],
-      is: 'Singular',
-      also: ['ProperNoun'],
-      not: ['Place', 'Organization', 'Date'],
-    },
-    FirstName: {
-      aliases: [null, '名'],
-      is: 'Person',
-    },
-    MaleName: {
-      aliases: [null, '男性名'],
-      is: 'FirstName',
-      not: ['FemaleName', 'LastName'],
-    },
-    FemaleName: {
-      aliases: [null, '女性名'],
-      is: 'FirstName',
-      not: ['MaleName', 'LastName'],
-    },
-    LastName: {
-      aliases: [null, '名字'],
-      is: 'Person',
-      not: ['FirstName'],
-    },
-    Honorific: {
-      aliases: [null, '敬称'],
-      is: 'Noun',
-      not: ['FirstName', 'LastName', 'Value'],
-    },
-    Place: {
-      aliases: [null, '地名'],
-      is: 'Singular',
-      not: ['Person', 'Organization'],
-    },
-    Country: {
-      aliases: [null, '国名'],
-      is: 'Place',
-      also: ['ProperNoun'],
-      not: ['City'],
-    },
-    City: {
-      aliases: [null, '都市名'],
-      is: 'Place',
-      also: ['ProperNoun'],
-      not: ['Country'],
-    },
-    Region: {
-      aliases: [null, '地域名'],
-      is: 'Place',
-      also: ['ProperNoun'],
-    },
-    Address: {
-      aliases: [null, '住所'],
-      // is: 'Place',
-    },
-    Organization: {
-      aliases: [null, '組織名'],
-      is: 'ProperNoun',
-      not: ['Person', 'Place'],
-    },
-    SportsTeam: {
-      aliases: [null, 'スポーツチーム'],
-      is: 'Organization',
-    },
-    School: {
-      aliases: [null, '学校名'],
-      is: 'Organization',
-    },
-    Company: {
-      aliases: [null, '会社名'],
-      is: 'Organization',
-    },
-    Plural: {
-      aliases: [null, '複数'],
-      is: 'Noun',
-      not: ['Singular'],
-    },
-    Uncountable: {
-      is: 'Noun',
-    },
-    Pronoun: {
-      aliases: [null, '代名詞'],
-      is: 'Noun',
-      not: entity,
-    },
-    Actor: {
-      is: 'Noun',
-      not: entity,
-    },
-    Activity: {
-      aliases: [null, '活動'],
-      is: 'Noun',
-      not: ['Person', 'Place'],
-    },
-    Unit: {
-      aliases: [null, '単位'],
-      is: 'Noun',
-      not: entity,
-    },
-    Demonym: {
-      is: 'Noun',
-      also: ['ProperNoun'],
-      not: entity,
-    },
-    Possessive: {
-      aliases: [null, '所有格'],
-      is: 'Noun',
-    },
-    // こそあど - これ, その, どこ
-    Demonstrative: {
-      aliases: [null, '指示詞'],
-    },
-    // 形式名詞 - こと, もの, ため: grammatical, but still nouns
-    FormalNoun: {
-      aliases: [null, '形式名詞'],
-      is: 'Noun',
-    },
-    // さん, 様, 先生
-    PluralSuffix: {
-      aliases: [null, '複数接尾辞'],
-    },
-    // german genders
-    MaleNoun: {
-      is: 'Noun',
-      not: ['FemaleNoun', 'NeuterNoun'],
-    },
-    FemaleNoun: {
-      is: 'Noun',
-      not: ['MaleNoun', 'NeuterNoun'],
-    },
-    NeuterNoun: {
-      is: 'Noun',
-      not: ['MaleNoun', 'FemaleNoun'],
-    },
-  };
-
-  var verbs$2 = {
-    Verb: {
-      aliases: [null, '動詞'],
-      not: ['Noun', 'Adjective', 'Adverb', 'Value', 'Expression'],
-    },
-    ConditionalVerb: {
-      aliases: [null, '条件形'],
-      is: 'Verb',
-    },
-    Passive: {
-      aliases: [null, '受身'],
-      is: 'Verb',
-    },
-    Causative: {
-      aliases: [null, '使役'],
-      is: 'Verb',
-    },
-    // tense is a facet, not a class: japanese adjectives carry it too
-    // (高かった is a past-tense *adjective*), so these must not imply #Verb
-    PresentTense: {
-      aliases: [null, '現在形'],
-      not: ['PastTense'],
-    },
-    Infinitive: {
-      aliases: [null, '辞書形'],
-      is: 'Verb',
-      not: ['Gerund'],
-    },
-    Imperative: {
-      aliases: [null, '命令形'],
-      is: 'Verb',
-    },
-    // the て-form takes its tense from the helper verb that follows it
-    // (読んで いました), so it must not fight with #PastTense
-    Gerund: {
-      aliases: [null, 'て形'],
-    },
-    PastTense: {
-      aliases: [null, '過去形'],
-      not: ['PresentTense'],
-    },
-    Copula: {
-      aliases: [null, 'コピュラ'],
-      is: 'Verb',
-    },
-    Modal: {
-      is: 'Verb',
-      not: ['Infinitive'],
-    },
-    PerfectTense: {
-      is: 'Verb',
-      not: ['Gerund'],
-    },
-    Pluperfect: {
-      is: 'Verb',
-    },
-    Participle: {
-      is: 'PastTense',
-    },
-    PhrasalVerb: {
-      is: 'Verb',
-    },
-    Particle: {
-      is: 'PhrasalVerb',
-      not: ['PastTense', 'PresentTense', 'Copula', 'Gerund'],
-    },
-    Auxiliary: {
-      aliases: [null, '助動詞'],
-      is: 'Verb',
-      not: ['Conjunction'],
-    },
-    // japanese stacks these onto a single word, so they're facets, not classes
-    Negative: {
-      aliases: [null, '否定'],
-      not: ['Noun', 'Value'],
-    },
-    Polite: {
-      aliases: [null, '丁寧'],
-    },
-    Volitional: {
-      aliases: [null, '意向形'],
-      is: 'Verb',
-    },
-    Potential: {
-      aliases: [null, '可能形'],
-      is: 'Verb',
-    },
-    Progressive: {
-      aliases: [null, '進行形'],
-      is: 'Verb',
-    },
-    Desire: {
-      aliases: [null, '願望'],
-      is: 'Verb',
-    },
-    Representative: {
-      aliases: [null, 'たり形'],
-      is: 'Verb',
-    },
-    Presumptive: {
-      aliases: [null, '推量'],
-    },
-    Continuative: {
-      aliases: [null, 'ながら形'],
-      is: 'Verb',
-    },
-    // 連用形 - the 'masu-stem'.  it heads a verb-phrase (泳ぎます) but stands
-    // alone as a noun too - 泳ぎ is 'a swim'
-    VerbStem: {
-      aliases: [null, '連用形'],
-      is: 'Noun',
-    },
-    // 勉強, which is a noun until it meets する
-    SuruVerb: {
-      aliases: [null, 'サ変名詞'],
-      is: 'Noun',
-    },
-  };
-
-  var values = {
-    Value: {
-      aliases: [null, '数'],
-      not: ['Verb', 'Adjective', 'Adverb'],
-    },
-    Ordinal: {
-      aliases: [null, '序数'],
-      is: 'Value',
-      not: ['Cardinal'],
-    },
-    Cardinal: {
-      aliases: [null, '基数'],
-      is: 'Value',
-      not: ['Ordinal'],
-    },
-    Fraction: {
-      aliases: [null, '分数'],
-      is: 'Value',
-      not: ['Noun'],
-    },
-    Multiple: {
-      aliases: [null, '倍数'],
-      is: 'Value',
-    },
-    RomanNumeral: {
-      aliases: [null, 'ローマ数字'],
-      is: 'Cardinal',
-      not: ['TextValue'],
-    },
-    TextValue: {
-      aliases: [null, '数詞'],
-      is: 'Value',
-      not: ['NumericValue'],
-    },
-    TextOrdinal: {
-      is: 'TextValue',
-      also: ['Ordinal']
-    },
-    TextCardinal: {
-      is: 'TextValue',
-      also: ['Cardinal']
-    },
-
-    NumericValue: {
-      aliases: [null, '数値'],
-      is: 'Value',
-      not: ['TextValue'],
-    },
-    Money: {
-      aliases: [null, '金額'],
-      is: 'Cardinal',
-    },
-    // 助数詞 - the counter after a number.  japanese can't count a noun
-    // directly: it's 本を三冊, never 三本
-    Counter: {
-      aliases: [null, '助数詞'],
-      is: 'Noun',
-      not: ['Verb', 'Adjective', 'Adverb'],
-    },
-    // 時, 分, 秒 - a point on the clock
-    TimeCounter: {
-      aliases: [null, '時刻助数詞'],
-      is: 'Counter',
-    },
-    // 時間, 週間, ヶ月 - a span of time
-    DurationCounter: {
-      aliases: [null, '期間助数詞'],
-      is: 'Counter',
-      also: ['Duration'],
-    },
-    // 年, 月, 日 - a date *or* a duration, depending on context
-    DateCounter: {
-      aliases: [null, '日付助数詞'],
-      is: 'Counter',
-    },
-    // the number and its counter, together - 三冊, 2時間
-    NumberPhrase: {
-      aliases: [null, '数量表現'],
-    },
-    Percent: {
-      aliases: [null, 'パーセント'],
-      is: 'Value',
-    },
-  };
-
-  var dates = {
-    Date: {
-      aliases: [null, '日付'],
-      not: ['Verb', 'Adverb', 'Adjective'],
-    },
-    // 3月 - the number keeps its #Value, so Month can't inherit from #Singular
-    // the way the english tagset does (#Noun and #Value are exclusive)
-    Month: {
-      aliases: [null, '月'],
-      is: 'Date',
-      not: ['Year', 'WeekDay', 'Time'],
-    },
-    WeekDay: {
-      aliases: [null, '曜日'],
-      is: 'Noun',
-      also: ['Date'],
-    },
-    Year: {
-      aliases: [null, '年'],
-      is: 'Date',
-      not: ['RomanNumeral'],
-    },
-    FinancialQuarter: {
-      aliases: [null, '四半期'],
-      is: 'Date',
-      not: 'Fraction',
-    },
-    // 'easter'
-    Holiday: {
-      aliases: [null, '祝日'],
-      is: 'Date',
-      also: ['Noun'],
-    },
-    // 'summer'
-    Season: {
-      aliases: [null, '季節'],
-      is: 'Date',
-    },
-    Timezone: {
-      aliases: [null, 'タイムゾーン'],
-      is: 'Noun',
-      also: ['Date'],
-      not: ['ProperNoun'],
-    },
-    Time: {
-      aliases: [null, '時刻'],
-      is: 'Date',
-      not: ['AtMention'],
-    },
-    // 'months'
-    Duration: {
-      aliases: [null, '期間'],
-      is: 'Noun',
-      also: ['Date'],
-    },
-    // 十日 - the day-of-the-month
-    Day: {
-      aliases: [null, '日'],
-      is: 'Date',
-    },
-    // 令和, 平成, 昭和 - the japanese regnal eras
-    Era: {
-      aliases: [null, '元号'],
-      is: 'Date',
-    },
-    // 午前 / 午後
-    AmPm: {
-      aliases: [null, '午前午後'],
-      is: 'Time',
-    },
-  };
-
-  const anything = ['Noun', 'Verb', 'Adjective', 'Adverb', 'Value', 'QuestionWord'];
-
-  var misc = {
-    // japanese scripts as tags
-    Hiragana: {
-      aliases: [null, 'ひらがな'],
-      not: ['Katakana', 'Kanji', 'Ascii']
-    },
-    Kanji: {
-      aliases: [null, '漢字'],
-      not: ['Hiragana', 'Katakana', 'Ascii']
-    },
-    Katakana: {
-      aliases: [null, 'カタカナ'],
-      not: ['Hiragana', 'Kanji', 'Ascii']
-    },
-    Ascii: {
-      not: ['Hiragana', 'Kanji', 'Katakana']
-    },
-
-    Adjective: {
-      aliases: [null, '形容詞'],
-      not: ['Noun', 'Verb', 'Adverb', 'Value'],
-    },
-    // 形容詞 - conjugates by itself: 高い → 高くない → 高かった
-    IAdjective: {
-      aliases: [null, 'イ形容詞'],
-      is: 'Adjective',
-    },
-    // 形容動詞 - needs the copula: 静か → 静かだ → 静かな
-    NaAdjective: {
-      aliases: [null, 'ナ形容詞', '形容動詞'],
-      is: 'Adjective',
-    },
-    // 連体詞 - only ever modifies a noun: 大きな, この
-    Adnominal: {
-      aliases: [null, '連体詞'],
-    },
-    Comparable: {
-      is: 'Adjective',
-    },
-    Comparative: {
-      aliases: [null, '比較級'],
-      is: 'Adjective',
-    },
-    Superlative: {
-      aliases: [null, '最上級'],
-      is: 'Adjective',
-      not: ['Comparative'],
-    },
-    NumberRange: {
-      aliases: [null, '数値範囲'],
-    },
-    Adverb: {
-      aliases: [null, '副詞'],
-      not: ['Noun', 'Verb', 'Adjective', 'Value'],
-    },
-
-    Determiner: {
-      aliases: [null, '限定詞'],
-      not: ['Noun', 'Verb', 'Adjective', 'Adverb', 'QuestionWord', 'Conjunction'], //allow 'a' to be a Determiner/Value
-    },
-    Conjunction: {
-      aliases: [null, '接続詞'],
-      not: anything,
-    },
-    Preposition: {
-      not: ['Noun', 'Verb', 'Adjective', 'Adverb', 'QuestionWord'],
-    },
-    QuestionWord: {
-      aliases: [null, '疑問詞'],
-      not: ['Determiner'],
-    },
-    Currency: {
-      aliases: [null, '通貨'],
-      is: 'Noun',
-    },
-    Expression: {
-      aliases: [null, '感動詞'],
-      not: ['Noun', 'Adjective', 'Verb', 'Adverb'],
-    },
-    Abbreviation: {
-      aliases: [null, '略語'],
-    },
-    Url: {
-      not: ['HashTag', 'PhoneNumber', 'Verb', 'Adjective', 'Value', 'AtMention', 'Email'],
-    },
-    PhoneNumber: {
-      aliases: [null, '電話番号'],
-      not: ['HashTag', 'Verb', 'Adjective', 'Value', 'AtMention', 'Email'],
-    },
-    HashTag: {
-      aliases: [null, 'ハッシュタグ'],
-    },
-    AtMention: {
-      aliases: [null, 'メンション'],
-      is: 'Noun',
-      not: ['HashTag', 'Email'],
-    },
-    Emoji: {
-      aliases: [null, '絵文字'],
-      not: ['HashTag', 'Verb', 'Adjective', 'Value', 'AtMention'],
-    },
-    Emoticon: {
-      aliases: [null, '顔文字'],
-      not: ['HashTag', 'Verb', 'Adjective', 'Value', 'AtMention'],
-    },
-    Email: {
-      aliases: [null, 'メール'],
-      not: ['HashTag', 'Verb', 'Adjective', 'Value', 'AtMention'],
-    },
-    Acronym: {
-      aliases: [null, '頭字語'],
-      not: ['Plural', 'RomanNumeral'],
-    },
-    Condition: {
-      aliases: [null, '条件'],
-      not: ['Verb', 'Adjective', 'Noun', 'Value'],
-    },
-  };
-
-  // 助詞 - japanese particles.
-  // they follow the word they mark, so calling them 'prepositions' is a stretch -
-  // but compromise's shared tagset uses #Preposition, and downstream matches
-  // depend on it, so the case-marking particles keep that as a parent tag.
-  var particles = {
-    Particle: {
-      aliases: [null, '助詞'],
-      not: ['Noun', 'Verb', 'Adjective', 'Adverb', 'Value'],
-    },
-    // 格助詞 - が を に へ で と から より まで
-    CaseParticle: {
-      aliases: [null, '格助詞'],
-      is: 'Particle',
-      not: ['TopicParticle', 'AdverbialParticle', 'ConjunctiveParticle', 'SentenceParticle', 'AdnominalParticle', 'QuotativeParticle'],
-      also: ['Preposition'],
-    },
-    // 係助詞 - は も こそ さえ しか
-    TopicParticle: {
-      aliases: [null, '係助詞'],
-      is: 'Particle',
-      not: ['CaseParticle', 'AdverbialParticle', 'ConjunctiveParticle', 'SentenceParticle', 'AdnominalParticle', 'QuotativeParticle'],
-      also: ['Preposition'],
-    },
-    // 副助詞 - だけ ばかり ほど くらい など
-    AdverbialParticle: {
-      aliases: [null, '副助詞'],
-      is: 'Particle',
-      not: ['CaseParticle', 'TopicParticle', 'ConjunctiveParticle', 'SentenceParticle', 'AdnominalParticle', 'QuotativeParticle'],
-      also: ['Preposition'],
-    },
-    // 接続助詞 - て ば たら ながら ので のに けれど
-    ConjunctiveParticle: {
-      aliases: [null, '接続助詞'],
-      is: 'Particle',
-      not: ['CaseParticle', 'TopicParticle', 'AdverbialParticle', 'SentenceParticle', 'AdnominalParticle', 'QuotativeParticle'],
-      also: ['Conjunction'],
-    },
-    // 終助詞 - か ね よ な わ ぞ ぜ
-    SentenceParticle: {
-      aliases: [null, '終助詞'],
-      is: 'Particle',
-      not: ['CaseParticle', 'TopicParticle', 'AdverbialParticle', 'ConjunctiveParticle', 'AdnominalParticle', 'QuotativeParticle'],
-    },
-    // の - possessive and nominalizer
-    AdnominalParticle: {
-      aliases: [null, '連体助詞'],
-      is: 'Particle',
-      not: ['CaseParticle', 'TopicParticle', 'AdverbialParticle', 'ConjunctiveParticle', 'SentenceParticle', 'QuotativeParticle'],
-      also: ['Preposition'],
-    },
-    // と, when it introduces a quote
-    QuotativeParticle: {
-      aliases: [null, '引用助詞'],
-      is: 'Particle',
-      not: ['CaseParticle', 'TopicParticle', 'AdverbialParticle', 'ConjunctiveParticle', 'SentenceParticle', 'AdnominalParticle'],
-      also: ['Conjunction'],
-    },
-  };
-
-  const tags = Object.assign({}, nouns$1, verbs$2, values, dates, particles, misc);
-
-  var tagset = {
-    tags
-  };
-
-  const every = function (str, fn) {
-    for (let i = 0; i < str.length; i += 1) {
-      if (!fn(str[i])) {
-        return false
-      }
-    }
-    return str.length > 0
-  };
-
-  const tagScript = function (terms, setTag, world) {
-    const reason = 'script';
-    terms.forEach(term => {
-      const str = term.text;
-      if (every(str, isHiragana$1)) {
-        setTag([term], 'Hiragana', world, null, reason);
-        return
-      }
-      if (every(str, c => isKatakana(c) || c === 'ー')) {
-        setTag([term], 'Katakana', world, null, reason);
-        // a katakana word is nearly always a loanword noun
-        if (term.tags.size <= 1) {
-          setTag([term], 'Noun', world, null, reason);
-        }
-        return
-      }
-      if (every(str, isKanji$1)) {
-        setTag([term], 'Kanji', world, null, reason);
-        return
-      }
-      if (every(str, isNumber$1)) {
-        setTag([term], 'Value', world, null, reason);
-        setTag([term], 'Cardinal', world, null, reason);
-        return
-      }
-      if (every(str, isAscii)) {
-        setTag([term], 'Ascii', world, null, reason);
-        return
-      }
-      // a mixed kanji+hiragana word (書いた, 食べる) - no single script tag
-    });
-  };
-
-  // what a particle tells us about the word in front of it.
-  // this is the workhorse of japanese pos-tagging: the particle *is* the syntax.
-  const reason$6 = 'particle';
-
-  // particles that only ever follow a noun-phrase
-  const nounBefore = {
-    'は': 'Topic',
-    'が': 'Noun',
-    'を': 'Object',
-    'へ': 'Noun',
-    'から': 'Noun',
-    'まで': 'Noun',
-    'より': 'Noun',
-    'の': 'Possessive',
-  };
-  // に and で follow nouns, but also verb-stems (見に行く) and な-adjectives (静かで)
-  const softNounBefore = new Set(['に', 'で', 'と', 'も']);
-
-  // particles that only ever follow a verb or adjective
-  const verbBefore = new Set(['て', 'ば', 'たら', 'ながら', 'ので', 'のに', 'けれど', 'けれども', 'けど', 'たり']);
-
-  const tagParticles = function (terms, setTag, world) {
-    for (let i = 0; i < terms.length; i += 1) {
-      const t = terms[i];
-      const prev = terms[i - 1];
-      const next = terms[i + 1];
-      const str = t.text;
-
-      // な before a noun is the adnominal copula (静かな人), not a final particle
-      if (str === 'な' && next && !next.tags.has('Verb')) {
-        setTag([t], 'AdnominalParticle', world, null, reason$6);
-        if (prev) {
-          setTag([prev], 'NaAdjective', world, null, reason$6);
-        }
-        continue
-      }
-      // か at the end of a clause is a question-marker, not 'or'
-      if (str === 'か' && (!next || next.tags.has('SentenceParticle'))) {
-        setTag([t], 'SentenceParticle', world, null, reason$6);
-        setTag([t], 'QuestionWord', world, null, reason$6);
-        continue
-      }
-      // と after a verb introduces a quote;  between two nouns it means 'and'
-      if (str === 'と' && prev) {
-        if (prev.tags.has('Verb') || prev.tags.has('Copula')) {
-          setTag([t], 'QuotativeParticle', world, null, reason$6);
-          continue
-        }
-        if (next && !next.tags.has('Verb')) {
-          setTag([t], 'Conjunction', world, null, reason$6);
-        }
-      }
-      // で after a noun is 'at/by'; after a な-adjective it's the copula
-      if (str === 'で' && prev && prev.tags.has('NaAdjective')) {
-        setTag([t], 'Copula', world, null, reason$6);
-        setTag([t], 'Gerund', world, null, reason$6);
-        continue
-      }
-
-      // a particle never marks another particle
-      if (!prev || prev.tags.has('Particle')) {
-        continue
-      }
-      if (nounBefore[str] !== undefined) {
-        if (!prev.tags.has('Verb') && !prev.tags.has('Adjective')) {
-          setTag([prev], nounBefore[str], world, null, reason$6);
-        } else if (str === 'の' || str === 'が') {
-          // 走るの / 行くが - the verb is nominalized or the clause continues
-          setTag([t], str === 'の' ? 'AdnominalParticle' : 'ConjunctiveParticle', world, null, reason$6);
-        }
-        continue
-      }
-      if (softNounBefore.has(str) && !prev.tags.has('Verb') && !prev.tags.has('Adjective') && prev.tags.size <= 1) {
-        setTag([prev], 'Noun', world, null, reason$6);
-        continue
-      }
-      if (verbBefore.has(str) && prev.tags.size <= 1) {
-        setTag([prev], 'Verb', world, null, reason$6);
-      }
-    }
-  };
-
-  const reason$5 = 'verbSuffix';
+  const reason$6 = 'verbSuffix';
   const isKnown = (w) => lexicon$1.hasOwnProperty(w);
   const scriptOnly$1 = new Set(['Kanji', 'Hiragana', 'Katakana', 'Ascii']);
+
+  const hasTag = (word, tag) => isKnown(word) && [].concat(lexicon$1[word]).includes(tag);
+
+  // 走り出した is 走り + 出した - a verb's stem, and a second verb.
+  // it conjugates on its second half, so that's where its tags come from
+  const compoundVerb = function (str) {
+    for (let i = str.length - 2; i >= 1; i -= 1) {
+      const stem = str.slice(0, i);
+      const second = str.slice(i);
+      if (hasTag(stem, 'VerbStem') && hasTag(second, 'Verb') && isSecondVerb(roots[second] || second)) {
+        return { tags: [].concat(lexicon$1[second]), root: stem + (roots[second] || second) }
+      }
+    }
+    return null
+  };
 
   // a verb we've never seen can still be read off its ending.
   // 「散歩した」 is a verb even if 散歩する isn't in the lexicon.
@@ -12889,12 +13895,18 @@ designate
       if (term.text.length < 2) {
         return
       }
+      const compound = compoundVerb(term.text);
+      if (compound !== null) {
+        compound.tags.forEach(tag => setTag([term], tag, world, null, 'compoundVerb'));
+        term.root = compound.root;
+        return
+      }
       const found = deconjugate(term.text, isKnown);
       if (!found || found.guess === true) {
         return
       }
-      found.tags.forEach(tag => setTag([term], tag, world, null, reason$5));
-      term.root = found.root;
+      found.tags.forEach(tag => setTag([term], tag, world, null, reason$6));
+      term.root = roots[found.root] || found.root;
     });
   };
 
@@ -12945,8 +13957,9 @@ designate
       if (!isAspect.has(t.text) && !isHelper.has(t.text)) {
         continue
       }
+      // 読んで|いる is two terms, but one progressive verb - #Progressive finds both
       if (isAspect.has(t.text)) {
-        setTag([prev], 'Progressive', world, null, 'compoundVerb');
+        setTag([prev, t], 'Progressive', world, null, 'compoundVerb');
       }
   ['PastTense', 'Negative', 'Polite'].forEach(tag => {
         if (t.tags.has(tag)) {
@@ -12978,7 +13991,805 @@ designate
     }
   };
 
-  var verbs$1 = { tagUnknownVerbs, tagSuruVerbs, tagAuxiliary, tagCompoundVerbs };
+  var verbs$2 = { tagUnknownVerbs, tagSuruVerbs, tagAuxiliary, tagCompoundVerbs };
+
+  // 食べて + ください is one request, too
+  const isRequest = new Set(['ください', '下さい']);
+  const kudasaru = conjugate$1('くださる') || {};
+  Object.keys(kudasaru).forEach(k => typeof kudasaru[k] === 'string' && isRequest.add(kudasaru[k]));
+
+  // does this verb only finish the て-form in front of it?
+  // 読んで + いました is one verb, but 見て + 食べた is two
+  const isAuxiliary = function (term, prev) {
+    if (!prev || !prev.tags.has('Gerund')) {
+      return false
+    }
+    return isAspect.has(term.text) || isHelper.has(term.text) || isRequest.has(term.text)
+  };
+
+  // each verb, along with any helper-verbs that hang off of it
+  const find = function (view) {
+    const pointers = [];
+    view.match('#Verb+').fullPointer.forEach(ptr => {
+      const [n, start, end] = ptr;
+      const terms = view.document[n];
+      let from = start;
+      for (let i = start + 1; i < end; i += 1) {
+        if (!isAuxiliary(terms[i], terms[i - 1])) {
+          pointers.push([n, from, i]);
+          from = i;
+        }
+      }
+      pointers.push([n, from, end]);
+    });
+    return pointers
+  };
+
+  const methods = { debug };
+
+  // 走って|いる is two terms, but its dictionary-form is one word - 走る.
+  // in .text('root'), a helper-verb has nothing of its own to add
+  const rootText = function (text) {
+    return function (fmt) {
+      if (fmt !== 'root') {
+        return text.call(this, fmt)
+      }
+      this.compute('root');
+      const hidden = [];
+      this.docs.forEach(terms => {
+        terms.forEach((term, i) => {
+          if (isAuxiliary(term, terms[i - 1])) {
+            hidden.push({ term, was: term.root, normal: term.normal });
+            term.root = '';
+            term.normal = '';
+          }
+        });
+      });
+      const str = text.call(this, fmt);
+      hidden.forEach(o => {
+        o.term.root = o.was;
+        o.term.normal = o.normal;
+      });
+      return str
+    }
+  };
+
+  // take the punctuation, and space, off the end of some text
+  const trimEnd = function (str) {
+    let end = str.length;
+    while (end > 0) {
+      let c = str[end - 1];
+      if (isLowSurrogate(c) && end > 1) {
+        c = str.slice(end - 2, end);
+      }
+      if (!isPunctuation(c) && !/\s/.test(c)) {
+        break
+      }
+      end -= c.length;
+    }
+    return str.slice(0, end)
+  };
+  const trimStart = function (str) {
+    let start = 0;
+    while (start < str.length && (isPunctuation(str[start]) || /\s/.test(str[start]))) {
+      start += 1;
+    }
+    return str.slice(start)
+  };
+
+  // compromise drops the full-stop from a match that isn't a whole sentence -
+  // 'he [walked].' is 'walked'.  it only knows latin punctuation, so do the
+  // same for 。 and friends - 猫が魚を[食べた。] is 食べた
+  const partialText = function (text) {
+    return function (fmt) {
+      const str = text.call(this, fmt);
+      const ptr = this.pointer && this.pointer[0];
+      if (typeof fmt === 'object' || !ptr || !ptr[1]) {
+        return str
+      }
+      return trimEnd(str)
+    }
+  };
+
+  // …and in .out('array'), where each match is a string of its own
+  const partialArray = function (out) {
+    return function (fmt) {
+      if (fmt !== 'array') {
+        return out.call(this, fmt)
+      }
+      const document = this.document;
+      const res = [];
+      this.fullPointer.forEach(ptr => {
+        const [n, start, end] = ptr;
+        const terms = document[n].slice(start, end);
+        let str = terms.reduce((txt, t) => txt + t.pre + t.text + t.post, '').trim();
+        // a whole sentence keeps its punctuation
+        if (start > 0 || end < document[n].length) {
+          str = trimStart(trimEnd(str));
+        }
+        if (str) {
+          res.push(str);
+        }
+      });
+      return res
+    }
+  };
+
+  const api$2 = function (View) {
+    Object.assign(View.prototype, methods);
+    View.prototype.text = partialText(rootText(View.prototype.text));
+    View.prototype.out = partialArray(View.prototype.out);
+  };
+  var output = {
+    compute: { english: addEnglish, root: addRoot },
+    api: api$2
+  };
+
+  // only our own tags, and what differs from the shared tagset - see ../plugin.js
+  var nouns$1 = {
+    Noun: {
+      aliases: [null, '名詞'],
+    },
+    Topic: {
+      aliases: [null, '主題'],
+      is: 'Noun',
+    },
+    Object: {
+      aliases: [null, '目的語'],
+      is: 'Noun',
+    },
+    Singular: {
+      aliases: [null, '単数'],
+      not: ['Plural'],
+    },
+    ProperNoun: {
+      aliases: [null, '固有名詞'],
+    },
+    Person: {
+      aliases: [null, '人名'],
+    },
+    FirstName: {
+      aliases: [null, '名'],
+    },
+    MaleName: {
+      aliases: [null, '男性名'],
+    },
+    FemaleName: {
+      aliases: [null, '女性名'],
+    },
+    LastName: {
+      aliases: [null, '名字'],
+    },
+    Honorific: {
+      aliases: [null, '敬称'],
+      is: 'Noun',
+    },
+    Place: {
+      aliases: [null, '地名'],
+    },
+    Country: {
+      aliases: [null, '国名'],
+    },
+    City: {
+      aliases: [null, '都市名'],
+    },
+    Region: {
+      aliases: [null, '地域名'],
+    },
+    Address: {
+      aliases: [null, '住所'],
+    },
+    Organization: {
+      aliases: [null, '組織名'],
+    },
+    SportsTeam: {
+      aliases: [null, 'スポーツチーム'],
+    },
+    School: {
+      aliases: [null, '学校名'],
+    },
+    Company: {
+      aliases: [null, '会社名'],
+    },
+    Plural: {
+      aliases: [null, '複数'],
+      not: ['Singular'],
+    },
+    Uncountable: {
+    },
+    Pronoun: {
+      aliases: [null, '代名詞'],
+    },
+    Actor: {
+      not: ['Person', 'Place', 'Organization'],
+    },
+    Activity: {
+      aliases: [null, '活動'],
+    },
+    Unit: {
+      aliases: [null, '単位'],
+    },
+    Demonym: {
+    },
+    Possessive: {
+      aliases: [null, '所有格'],
+    },
+    Demonstrative: {
+      aliases: [null, '指示詞'],
+    },
+    FormalNoun: {
+      aliases: [null, '形式名詞'],
+      is: 'Noun',
+    },
+    PluralSuffix: {
+      aliases: [null, '複数接尾辞'],
+    },
+    MaleNoun: {
+      is: 'Noun',
+      not: ['FemaleNoun', 'NeuterNoun'],
+    },
+    FemaleNoun: {
+      is: 'Noun',
+      not: ['MaleNoun', 'NeuterNoun'],
+    },
+    NeuterNoun: {
+      is: 'Noun',
+      not: ['MaleNoun', 'FemaleNoun'],
+    },
+  };
+
+  // only our own tags, and what differs from the shared tagset - see ../plugin.js
+  var verbs$1 = {
+    Verb: {
+      aliases: [null, '動詞'],
+    },
+    ConditionalVerb: {
+      aliases: [null, '条件形'],
+      is: 'Verb',
+    },
+    Passive: {
+      aliases: [null, '受身'],
+    },
+    Causative: {
+      aliases: [null, '使役'],
+      is: 'Verb',
+    },
+    PresentTense: {
+      aliases: [null, '現在形'],
+      is: undefined,
+      not: ['PastTense'],
+    },
+    Infinitive: {
+      aliases: [null, '辞書形'],
+      is: 'Verb',
+    },
+    Imperative: {
+      aliases: [null, '命令形'],
+      not: undefined,
+    },
+    Gerund: {
+      aliases: [null, 'て形'],
+      is: undefined,
+      not: undefined,
+    },
+    PastTense: {
+      aliases: [null, '過去形'],
+      is: undefined,
+      not: ['PresentTense'],
+    },
+    Copula: {
+      aliases: [null, 'コピュラ'],
+    },
+    Modal: {
+    },
+    PerfectTense: {
+      is: 'Verb',
+      not: ['Gerund'],
+    },
+    Pluperfect: {
+      is: 'Verb',
+    },
+    Participle: {
+    },
+    PhrasalVerb: {
+    },
+    Particle: {
+    },
+    Auxiliary: {
+      aliases: [null, '助動詞'],
+      not: ['Conjunction'],
+    },
+    Negative: {
+      aliases: [null, '否定'],
+      not: ['Noun', 'Value'],
+    },
+    Polite: {
+      aliases: [null, '丁寧'],
+    },
+    Volitional: {
+      aliases: [null, '意向形'],
+      is: 'Verb',
+    },
+    Potential: {
+      aliases: [null, '可能形'],
+      is: 'Verb',
+    },
+    Progressive: {
+      aliases: [null, '進行形'],
+      is: 'Verb',
+    },
+    Desire: {
+      aliases: [null, '願望'],
+      is: 'Verb',
+    },
+    Representative: {
+      aliases: [null, 'たり形'],
+      is: 'Verb',
+    },
+    Presumptive: {
+      aliases: [null, '推量'],
+    },
+    Continuative: {
+      aliases: [null, 'ながら形'],
+      is: 'Verb',
+    },
+    VerbStem: {
+      aliases: [null, '連用形'],
+      is: 'Noun',
+    },
+    SuruVerb: {
+      aliases: [null, 'サ変名詞'],
+      is: 'Noun',
+    },
+  };
+
+  // only our own tags, and what differs from the shared tagset - see ../plugin.js
+  var values = {
+    Value: {
+      aliases: [null, '数'],
+    },
+    Ordinal: {
+      aliases: [null, '序数'],
+    },
+    Cardinal: {
+      aliases: [null, '基数'],
+    },
+    Fraction: {
+      aliases: [null, '分数'],
+    },
+    Multiple: {
+      aliases: [null, '倍数'],
+      is: 'Value',
+    },
+    RomanNumeral: {
+      aliases: [null, 'ローマ数字'],
+      not: ['TextValue'],
+    },
+    TextValue: {
+      aliases: [null, '数詞'],
+      not: ['NumericValue'],
+    },
+    TextOrdinal: {
+      is: 'TextValue',
+      also: ['Ordinal'],
+    },
+    TextCardinal: {
+      is: 'TextValue',
+      also: ['Cardinal'],
+    },
+    NumericValue: {
+      aliases: [null, '数値'],
+      not: ['TextValue'],
+    },
+    Money: {
+      aliases: [null, '金額'],
+    },
+    Counter: {
+      aliases: [null, '助数詞'],
+      is: 'Noun',
+      not: ['Verb', 'Adjective', 'Adverb'],
+    },
+    TimeCounter: {
+      aliases: [null, '時刻助数詞'],
+      is: 'Counter',
+    },
+    DurationCounter: {
+      aliases: [null, '期間助数詞'],
+      is: 'Counter',
+      also: ['Duration'],
+    },
+    DateCounter: {
+      aliases: [null, '日付助数詞'],
+      is: 'Counter',
+    },
+    NumberPhrase: {
+      aliases: [null, '数量表現'],
+    },
+    Percent: {
+      aliases: [null, 'パーセント'],
+    },
+  };
+
+  // only our own tags, and what differs from the shared tagset - see ../plugin.js
+  var dates = {
+    Date: {
+      aliases: [null, '日付'],
+    },
+    Month: {
+      aliases: [null, '月'],
+      also: undefined,
+      not: ['Year', 'WeekDay', 'Time'],
+    },
+    WeekDay: {
+      aliases: [null, '曜日'],
+      is: 'Noun',
+      also: ['Date'],
+      not: undefined,
+    },
+    Year: {
+      aliases: [null, '年'],
+      not: ['RomanNumeral'],
+    },
+    FinancialQuarter: {
+      aliases: [null, '四半期'],
+      not: 'Fraction',
+    },
+    Holiday: {
+      aliases: [null, '祝日'],
+    },
+    Season: {
+      aliases: [null, '季節'],
+      not: undefined,
+    },
+    Timezone: {
+      aliases: [null, 'タイムゾーン'],
+      is: 'Noun',
+      also: ['Date'],
+    },
+    Time: {
+      aliases: [null, '時刻'],
+      not: ['AtMention'],
+    },
+    Duration: {
+      aliases: [null, '期間'],
+      is: 'Noun',
+      also: ['Date'],
+    },
+    Day: {
+      aliases: [null, '日'],
+      is: 'Date',
+    },
+    Era: {
+      aliases: [null, '元号'],
+      is: 'Date',
+    },
+    AmPm: {
+      aliases: [null, '午前午後'],
+      is: 'Time',
+    },
+  };
+
+  // only our own tags, and what differs from the shared tagset - see ../plugin.js
+  var misc = {
+    Hiragana: {
+      aliases: [null, 'ひらがな'],
+      not: ['Katakana', 'Kanji', 'Ascii'],
+    },
+    Kanji: {
+      aliases: [null, '漢字'],
+      not: ['Hiragana', 'Katakana', 'Ascii'],
+    },
+    Katakana: {
+      aliases: [null, 'カタカナ'],
+      not: ['Hiragana', 'Kanji', 'Ascii'],
+    },
+    Ascii: {
+      not: ['Hiragana', 'Kanji', 'Katakana'],
+    },
+    Adjective: {
+      aliases: [null, '形容詞'],
+    },
+    IAdjective: {
+      aliases: [null, 'イ形容詞'],
+      is: 'Adjective',
+    },
+    NaAdjective: {
+      aliases: [null, 'ナ形容詞', '形容動詞'],
+      is: 'Adjective',
+    },
+    Adnominal: {
+      aliases: [null, '連体詞'],
+    },
+    Comparable: {
+    },
+    Comparative: {
+      aliases: [null, '比較級'],
+    },
+    Superlative: {
+      aliases: [null, '最上級'],
+    },
+    NumberRange: {
+      aliases: [null, '数値範囲'],
+    },
+    Adverb: {
+      aliases: [null, '副詞'],
+    },
+    Determiner: {
+      aliases: [null, '限定詞'],
+    },
+    Conjunction: {
+      aliases: [null, '接続詞'],
+      is: undefined,
+      not: ['Noun', 'Verb', 'Adjective', 'Adverb', 'Value', 'QuestionWord'],
+    },
+    Preposition: {
+      is: undefined,
+      not: ['Noun', 'Verb', 'Adjective', 'Adverb', 'QuestionWord'],
+    },
+    QuestionWord: {
+      aliases: [null, '疑問詞'],
+    },
+    Currency: {
+      aliases: [null, '通貨'],
+    },
+    Expression: {
+      aliases: [null, '感動詞'],
+    },
+    Abbreviation: {
+      aliases: [null, '略語'],
+    },
+    Url: {
+      not: ['HashTag', 'PhoneNumber', 'Verb', 'Adjective', 'Value', 'AtMention', 'Email'],
+    },
+    PhoneNumber: {
+      aliases: [null, '電話番号'],
+      not: ['HashTag', 'Verb', 'Adjective', 'Value', 'AtMention', 'Email'],
+    },
+    HashTag: {
+      aliases: [null, 'ハッシュタグ'],
+    },
+    AtMention: {
+      aliases: [null, 'メンション'],
+      not: ['HashTag', 'Email'],
+    },
+    Emoji: {
+      aliases: [null, '絵文字'],
+      not: ['HashTag', 'Verb', 'Adjective', 'Value', 'AtMention'],
+    },
+    Emoticon: {
+      aliases: [null, '顔文字'],
+      not: ['HashTag', 'Verb', 'Adjective', 'Value', 'AtMention'],
+    },
+    Email: {
+      aliases: [null, 'メール'],
+      not: ['HashTag', 'Verb', 'Adjective', 'Value', 'AtMention'],
+    },
+    Acronym: {
+      aliases: [null, '頭字語'],
+      not: ['Plural', 'RomanNumeral'],
+    },
+    Condition: {
+      aliases: [null, '条件'],
+      is: undefined,
+    },
+  };
+
+  // only our own tags, and what differs from the shared tagset - see ../plugin.js
+  var particles = {
+    Particle: {
+      aliases: [null, '助詞'],
+      is: undefined,
+      not: ['Noun', 'Verb', 'Adjective', 'Adverb', 'Value'],
+    },
+    CaseParticle: {
+      aliases: [null, '格助詞'],
+      is: 'Particle',
+      also: ['Preposition'],
+      not: ['TopicParticle', 'AdverbialParticle', 'ConjunctiveParticle', 'SentenceParticle', 'AdnominalParticle', 'QuotativeParticle'],
+    },
+    TopicParticle: {
+      aliases: [null, '係助詞'],
+      is: 'Particle',
+      also: ['Preposition'],
+      not: ['CaseParticle', 'AdverbialParticle', 'ConjunctiveParticle', 'SentenceParticle', 'AdnominalParticle', 'QuotativeParticle'],
+    },
+    AdverbialParticle: {
+      aliases: [null, '副助詞'],
+      is: 'Particle',
+      also: ['Preposition'],
+      not: ['CaseParticle', 'TopicParticle', 'ConjunctiveParticle', 'SentenceParticle', 'AdnominalParticle', 'QuotativeParticle'],
+    },
+    ConjunctiveParticle: {
+      aliases: [null, '接続助詞'],
+      is: 'Particle',
+      also: ['Conjunction'],
+      not: ['CaseParticle', 'TopicParticle', 'AdverbialParticle', 'SentenceParticle', 'AdnominalParticle', 'QuotativeParticle'],
+    },
+    SentenceParticle: {
+      aliases: [null, '終助詞'],
+      is: 'Particle',
+      not: ['CaseParticle', 'TopicParticle', 'AdverbialParticle', 'ConjunctiveParticle', 'AdnominalParticle', 'QuotativeParticle'],
+    },
+    AdnominalParticle: {
+      aliases: [null, '連体助詞'],
+      is: 'Particle',
+      also: ['Preposition'],
+      not: ['CaseParticle', 'TopicParticle', 'AdverbialParticle', 'ConjunctiveParticle', 'SentenceParticle', 'QuotativeParticle'],
+    },
+    QuotativeParticle: {
+      aliases: [null, '引用助詞'],
+      is: 'Particle',
+      also: ['Conjunction'],
+      not: ['CaseParticle', 'TopicParticle', 'AdverbialParticle', 'ConjunctiveParticle', 'SentenceParticle', 'AdnominalParticle'],
+    },
+  };
+
+  const ours = Object.assign({}, nouns$1, verbs$1, values, dates, particles, misc);
+
+  // start from the shared tagset, then apply our own tags and changes
+  const tags = { ...allTags };
+
+  Object.keys(ours).forEach(tag => {
+    const en = tags[tag];
+    if (!en) {
+      tags[tag] = ours[tag];
+      return
+    }
+    // our aliases lead, so the first one stays the preferred name - then the english ones, like #NN
+    const aliases = (ours[tag].aliases || [null]).concat((en.aliases || []).filter(str => str));
+    tags[tag] = { ...en, ...ours[tag], aliases };
+  });
+
+  var tagset = {
+    tags
+  };
+
+  const every = function (str, fn) {
+    for (let i = 0; i < str.length; i += 1) {
+      const c = charAt(str, i);
+      if (!fn(c)) {
+        return false
+      }
+      i += c.length - 1;
+    }
+    return str.length > 0
+  };
+
+  const isUrl = /^(?:https?:\/\/|www\.)\S+$/i;
+  const isEmail = /^[\w.+-]+@[\w-]+(?:\.[\w-]+)+$/;
+  const isPhone = /^\d{2,5}-\d{1,4}-\d{3,4}$/;
+
+  const tagScript = function (terms, setTag, world) {
+    const reason = 'script';
+    terms.forEach(term => {
+      // the plain-width form - ｺﾝﾋﾟｭｰﾀ is katakana, and １２３ is a number
+      const str = term.normal || term.text;
+      if (every(str, c => isEmoji(c) || isEmojiJoiner(c))) {
+        setTag([term], 'Emoji', world, null, reason);
+        return
+      }
+      if (isUrl.test(str)) {
+        setTag([term], 'Url', world, null, reason);
+        return
+      }
+      if (isEmail.test(str)) {
+        setTag([term], 'Email', world, null, reason);
+        return
+      }
+      if (isPhone.test(str)) {
+        setTag([term], 'PhoneNumber', world, null, reason);
+        return
+      }
+      if (every(str, isHiragana)) {
+        setTag([term], 'Hiragana', world, null, reason);
+        return
+      }
+      if (every(str, c => isKatakana(c) || c === 'ー')) {
+        setTag([term], 'Katakana', world, null, reason);
+        // a katakana word is nearly always a loanword noun
+        if (term.tags.size <= 1) {
+          setTag([term], 'Noun', world, null, reason);
+        }
+        return
+      }
+      if (every(str, isKanji)) {
+        setTag([term], 'Kanji', world, null, reason);
+        return
+      }
+      if (every(str, isNumber$1)) {
+        setTag([term], 'Value', world, null, reason);
+        setTag([term], 'Cardinal', world, null, reason);
+        return
+      }
+      if (every(str, isAscii)) {
+        setTag([term], 'Ascii', world, null, reason);
+        return
+      }
+      // a mixed kanji+hiragana word (書いた, 食べる) - no single script tag
+    });
+  };
+
+  // what a particle tells us about the word in front of it.
+  // this is the workhorse of japanese pos-tagging: the particle *is* the syntax.
+  const reason$5 = 'particle';
+
+  // particles that only ever follow a noun-phrase
+  const nounBefore = {
+    'は': 'Topic',
+    'が': 'Noun',
+    'を': 'Object',
+    'へ': 'Noun',
+    'から': 'Noun',
+    'まで': 'Noun',
+    'より': 'Noun',
+    'の': 'Possessive',
+  };
+  // に and で follow nouns, but also verb-stems (見に行く) and な-adjectives (静かで)
+  const softNounBefore = new Set(['に', 'で', 'と', 'も']);
+
+  // particles that only ever follow a verb or adjective
+  const verbBefore = new Set(['て', 'ば', 'たら', 'ながら', 'ので', 'のに', 'けれど', 'けれども', 'けど', 'たり']);
+
+  const tagParticles = function (terms, setTag, world) {
+    for (let i = 0; i < terms.length; i += 1) {
+      const t = terms[i];
+      const prev = terms[i - 1];
+      const next = terms[i + 1];
+      const str = t.text;
+
+      // な before a noun is the adnominal copula (静かな人), not a final particle
+      if (str === 'な' && next && !next.tags.has('Verb')) {
+        setTag([t], 'AdnominalParticle', world, null, reason$5);
+        if (prev) {
+          setTag([prev], 'NaAdjective', world, null, reason$5);
+        }
+        continue
+      }
+      // か at the end of a clause is a question-marker, not 'or'
+      if (str === 'か' && (!next || next.tags.has('SentenceParticle'))) {
+        setTag([t], 'SentenceParticle', world, null, reason$5);
+        setTag([t], 'QuestionWord', world, null, reason$5);
+        continue
+      }
+      // と after a verb introduces a quote;  between two nouns it means 'and'
+      if (str === 'と' && prev) {
+        if (prev.tags.has('Verb') || prev.tags.has('Copula')) {
+          setTag([t], 'QuotativeParticle', world, null, reason$5);
+          continue
+        }
+        if (next && !next.tags.has('Verb')) {
+          setTag([t], 'Conjunction', world, null, reason$5);
+        }
+      }
+      // で after a noun is 'at/by'; after a な-adjective it's the copula
+      if (str === 'で' && prev && prev.tags.has('NaAdjective')) {
+        setTag([t], 'Copula', world, null, reason$5);
+        setTag([t], 'Gerund', world, null, reason$5);
+        continue
+      }
+
+      // a particle never marks another particle
+      if (!prev || prev.tags.has('Particle')) {
+        continue
+      }
+      if (nounBefore[str] !== undefined) {
+        if (!prev.tags.has('Verb') && !prev.tags.has('Adjective')) {
+          setTag([prev], nounBefore[str], world, null, reason$5);
+        } else if (str === 'の' || str === 'が') {
+          // 走るの / 行くが - the verb is nominalized or the clause continues
+          setTag([t], str === 'の' ? 'AdnominalParticle' : 'ConjunctiveParticle', world, null, reason$5);
+        }
+        continue
+      }
+      if (softNounBefore.has(str) && !prev.tags.has('Verb') && !prev.tags.has('Adjective') && prev.tags.size <= 1) {
+        setTag([prev], 'Noun', world, null, reason$5);
+        continue
+      }
+      if (verbBefore.has(str) && prev.tags.size <= 1) {
+        setTag([prev], 'Verb', world, null, reason$5);
+      }
+    }
+  };
 
   const reason$4 = 'adjSuffix';
 
@@ -13003,7 +14814,7 @@ designate
         return
       }
       // 美しい - kanji stem plus a hiragana tail is the classic shape
-      if (isKanji$1(str[0]) && looksAdjective.test(str)) {
+      if (isKanji(str[0]) && looksAdjective.test(str)) {
         setTag([term], 'Adjective', world, null, reason$4);
         setTag([term], 'IAdjective', world, null, reason$4);
       }
@@ -13160,7 +14971,36 @@ designate
     '位': 'Ordinal',
   };
 
+  // where a negative number keeps its sign.
+  // punctuation is never part of a term, so '-5' is a 5 with a '-' in front of it
+
+  // マイナス5, and 氷点下5度 - five degrees below freezing
+  const minusWords = new Set(['マイナス', '氷点下', '零下']);
+  // right up against the number - not the dash of a list
+  const minusSign = /[-−－]$/;
+
+  /**
+   * 'pre' for -5, 'post' for 気温は-5度, 'word' for マイナス5 - or null.
+   * the number after another number is not negative - 3-5人 is a range
+   */
+  const signOf = function (terms, i) {
+    const prev = terms[i - 1];
+    if (prev && minusWords.has(prev.text)) {
+      return 'word'
+    }
+    if (minusSign.test(terms[i].pre)) {
+      return 'pre'
+    }
+    if (prev && minusSign.test(prev.post) && typeof prev.number !== 'number') {
+      return 'post'
+    }
+    return null
+  };
+
   const reason$2 = 'number';
+
+  // ¥1,000 - the symbol is punctuation, in front of the number
+  const moneySign = /[¥￥$＄€£]$/;
 
   // 二十三, 23, and a decimal the tokenizer has already joined - 1.5, 一・五.
   // a number always starts with a numeral, so 「点」 on its own is never one
@@ -13173,6 +15013,27 @@ designate
   const nativeValue = {
     ひとつ: 1, ふたつ: 2, みっつ: 3, よっつ: 4, いつつ: 5,
     むっつ: 6, ななつ: 7, やっつ: 8, ここのつ: 9, とお: 10,
+  };
+
+  // 1/2 and １／２ - and ½, which unicode spells out as 1⁄2
+  const slashed = /^(\d+)[/⁄](\d+)$/;
+  // 1/5(金) and 1/5日 are the fifth of january
+  const dateAfter = /^[(（]?[月火水木金土日]/;
+
+  // the value of a fraction written with a slash - or null
+  const slashFraction = function (term, next) {
+    let str = term.normal || term.text;
+    if (str.length === 1) {
+      str = str.normalize('NFKC');
+    }
+    const m = slashed.exec(str);
+    if (m === null || Number(m[2]) === 0) {
+      return null
+    }
+    if (next && dateAfter.test(term.post + next.pre + next.text)) {
+      return null
+    }
+    return Number(m[1]) / Number(m[2])
   };
 
   /**
@@ -13194,20 +15055,47 @@ designate
       } else if (isNumber(str)) {
         value = toNumber(str);
       }
+      // 1/2, ½
+      const fraction = value === null ? slashFraction(t, terms[i + 1]) : null;
+      if (fraction !== null) {
+        value = fraction;
+      }
       // 何人, 何冊 - 'how many' takes a counter exactly like a number does,
       // but there's no value to record
       const isQuestion = str === '何' || str === 'なん' || str === '幾' || str === 'いく';
       if (value === null && !isQuestion) {
         continue
       }
+      const next = terms[i + 1];
       if (value !== null) {
+        // -5, マイナス5, 氷点下5度
+        if (value > 0 && signOf(terms, i) !== null) {
+          value = -value;
+        }
         setTag([t], 'Value', world, null, reason$2);
-        setTag([t], 'Cardinal', world, null, reason$2);
+        setTag([t], fraction === null ? 'Cardinal' : 'Fraction', world, null, reason$2);
         t.number = value;
+        // 2½ is two-and-a-half - the whole number in front carries the total
+        const whole = terms[i - 1];
+        if (fraction !== null && str.length === 1 && whole && Number.isInteger(whole.number) && whole.post === '' && t.pre === '') {
+          whole.number += whole.number < 0 ? -fraction : fraction;
+        }
+        if (moneySign.test(t.pre)) {
+          setTag([t], 'Money', world, null, reason$2);
+        }
+        // 2分の1 is one-half - the denominator comes first
+        const top = terms[i + 3];
+        const isOver = Boolean(top) && next.text === '分' && terms[i + 2].text === 'の' && isNumber(top.text);
+        if (value !== 0 && isOver) {
+          setTag([t, top], 'Value', world, null, reason$2);
+          setTag([t, top], 'Fraction', world, null, reason$2);
+          t.number = toNumber(top.text) / value;
+          i += 3;
+          continue
+        }
       }
 
       // ---- is the next word its counter? ----
-      const next = terms[i + 1];
       if (!next || counters[next.text] === undefined) {
         continue
       }
@@ -13359,17 +15247,17 @@ designate
       // 1. which script is each token written in?
       tagScript(terms, setTag, world);
       // 2. verbs we don't have in the lexicon, read off their conjugation
-      verbs$1.tagUnknownVerbs(terms, setTag, world);
+      verbs$2.tagUnknownVerbs(terms, setTag, world);
       // 3. い-adjectives by their shape
       adjectives.adjSuffixes(terms, setTag, world);
       // 4. particles, and what they imply about their neighbour
       tagParticles(terms, setTag, world);
       // 5. 勉強 + します
-      verbs$1.tagSuruVerbs(terms, setTag, world);
+      verbs$2.tagSuruVerbs(terms, setTag, world);
       // 6. an auxiliary passes its tense back to its verb
-      verbs$1.tagAuxiliary(terms, setTag, world);
+      verbs$2.tagAuxiliary(terms, setTag, world);
       // 7. 読んで + いました is one progressive verb-phrase
-      verbs$1.tagCompoundVerbs(terms, setTag, world);
+      verbs$2.tagCompoundVerbs(terms, setTag, world);
       // 8. numbers, and the counter that follows them
       tagNumbers(terms, setTag, world);
       // 9. dates and times, built out of number + counter
@@ -13383,9 +15271,13 @@ designate
     return view
   };
 
+  // the whole tagging process, for re-tagging text after a change
+  const tagger = view => view.compute(['freeze', 'lexicon', 'preTagger', 'unfreeze']);
+
   var preTagger = {
     compute: {
-      preTagger: preTagger$1
+      preTagger: preTagger$1,
+      tagger
     },
 
     hooks: ['preTagger'],
@@ -13481,7 +15373,40 @@ designate
       term,
       kanji: isKanjiNumeral.test(term.text),
       wide: isWide.test(term.text),
+      // 1,000 - thousands were grouped with a comma
+      grouped: /[,，]/.test(term.text),
     }
+  };
+
+  // 1234 → 1,234 - or １，２３４, if that is how it was typed
+  const withCommas = function (num, wide) {
+    const str = num.toLocaleString('en-US', { maximumFractionDigits: 20 });
+    if (!wide) {
+      return str
+    }
+    return str.replace(/[0-9]/g, d => String.fromCharCode(d.charCodeAt(0) + 0xfee0)).replace('.', '．').replace(/,/g, '，')
+  };
+
+  // the new text brings its own sign, so remove the old one - '-|5' → '-4'
+  // returns the number that is left to write
+  const clearSign = function (view, term, num) {
+    const terms = view.document[view.fullPointer[0][0]];
+    const i = terms.indexOf(term);
+    const kind = signOf(terms, i);
+    if (kind === 'pre') {
+      term.pre = term.pre.replace(minusSign, '');
+    } else if (kind === 'post') {
+      terms[i - 1].post = terms[i - 1].post.replace(minusSign, '');
+    } else if (kind === 'word') {
+      // マイナス5 → マイナス4 - the word is already there
+      if (num < 0) {
+        return Math.abs(num)
+      }
+      // ... or has nothing left to say - マイナス5 → 3
+      terms[i - 1].text = '';
+      terms[i - 1].normal = '';
+    }
+    return num
   };
 
   // swap a term's text in place.  .replaceWith() would put a space between the
@@ -13496,15 +15421,19 @@ designate
 
   // write a number back in the shape it was found in
   const write = function (view, num, form) {
-    const { term, kanji, wide } = parse$2(view);
-    if (!term || typeof num !== 'number') {
+    const { term, kanji, wide, grouped } = parse$2(view);
+    // there is no way to write 1.5 as 2分の1
+    if (!term || typeof num !== 'number' || view.has('#Fraction')) {
       return view
     }
+    const left = clearSign(view, term, num);
     let str;
     if (form === 'kanji' || (form === undefined && kanji)) {
-      str = toKanji(num);
+      str = toKanji(left);
+    } else if (grouped && form === undefined) {
+      str = withCommas(left, wide);
     } else {
-      str = toDigits(num, form === undefined ? wide : false);
+      str = toDigits(left, form === undefined ? wide : false);
     }
     if (str === null) {
       return view
@@ -13522,13 +15451,14 @@ designate
       }
       /** the parsed number, plus how it was written */
       parse(n) {
-        return this.getNth(n).map(parse$2)
+        // an empty array when there's nothing - compromise's .map() would hand back a view
+        return this.getNth(n).map(parse$2, [])
       }
       /** the value of each number - 「二十三」 gives 23 */
       get(n) {
         // the second .map is a plain Array.map - compromise's own .map() only
         // unwraps to an array when the callback returns strings or objects
-        return this.getNth(n).map(parse$2).map(o => o.num)
+        return this.getNth(n).map(parse$2, []).map(o => o.num)
       }
       json(n) {
         const opts = typeof n === 'object' ? n : {};
@@ -13636,8 +15566,23 @@ designate
 
     /** every number in the document */
     View.prototype.numbers = function (n) {
-      let m = this.match('#Value+');
-      m = new Numbers(this.document, m.pointer);
+      // 2分の1 is one number
+      const found = this.match('(#Fraction 分 の #Fraction|#Value+)');
+      // punctuation between two numbers makes them two numbers - 1、2、3
+      const pointers = [];
+      found.fullPointer.forEach(ptr => {
+        const [sentence, start, end] = ptr;
+        const terms = this.document[sentence];
+        let from = start;
+        for (let i = start; i < end - 1; i += 1) {
+          if (terms[i].post !== '' || terms[i + 1].pre !== '') {
+            pointers.push([sentence, from, i + 1]);
+            from = i + 1;
+          }
+        }
+        pointers.push([sentence, from, end]);
+      });
+      const m = new Numbers(this.document, pointers);
       return typeof n === 'number' ? m.eq(n) : m
     };
     /** .numbers() alias, to match english compromise */
@@ -13650,7 +15595,8 @@ designate
     };
     /** every 円/ドル amount */
     View.prototype.money = function (n) {
-      const m = this.match('#Value+ #Currency');
+      // 1,000円, or ¥1,000
+      const m = this.match('(#Value+ #Currency|#Money)');
       return typeof n === 'number' ? m.eq(n) : m
     };
     /** every percentage */
@@ -13835,38 +15781,6 @@ designate
 
   var nouns = {
     api: api$1,
-  };
-
-  // 食べて + ください is one request, too
-  const isRequest = new Set(['ください', '下さい']);
-  const kudasaru = conjugate$1('くださる') || {};
-  Object.keys(kudasaru).forEach(k => typeof kudasaru[k] === 'string' && isRequest.add(kudasaru[k]));
-
-  // does this verb only finish the て-form in front of it?
-  // 読んで + いました is one verb, but 見て + 食べた is two
-  const isAuxiliary = function (term, prev) {
-    if (!prev || !prev.tags.has('Gerund')) {
-      return false
-    }
-    return isAspect.has(term.text) || isHelper.has(term.text) || isRequest.has(term.text)
-  };
-
-  // each verb, along with any helper-verbs that hang off of it
-  const find = function (view) {
-    const pointers = [];
-    view.match('#Verb+').fullPointer.forEach(ptr => {
-      const [n, start, end] = ptr;
-      const terms = view.document[n];
-      let from = start;
-      for (let i = start + 1; i < end; i += 1) {
-        if (!isAuxiliary(terms[i], terms[i - 1])) {
-          pointers.push([n, from, i]);
-          from = i;
-        }
-      }
-      pointers.push([n, from, end]);
-    });
-    return pointers
   };
 
   // a japanese verb stacks tense, polarity and politeness onto one word.
@@ -14195,31 +16109,12 @@ designate
   nlp.plugin(nouns);
   nlp.plugin(verbs);
 
+  // language-neutral plugins, shared with compromise
+  nlp.plugin(lazy$1); // nlp.lazy() - only tags the sentences that may match
+
+  // word-segmentation happens in the tokenizer plugin, so this is all there is
   const ja = function (txt, lex) {
-    // split sentences
-    const doc = nlp.tokenize(txt, lex);
-    // tokenize terms ourselves - compromise splits on whitespace, which japanese
-    // mostly doesn't use.  every whitespace-chunk still needs splitting, so run
-    // the tokenizer over each of them and keep their surrounding punctuation.
-    doc.document = doc.document.map(a => {
-      let out = [];
-      // if the sentence has spaces in it, they're real word-boundaries
-      const spaced = a.length > 1;
-      a.forEach(term => {
-        const terms = tokenize(term.text, spaced);
-        if (terms.length === 0) {
-          out.push(term);
-          return
-        }
-        terms[0].pre = (term.pre || '') + terms[0].pre;
-        terms[terms.length - 1].post += term.post || '';
-        out = out.concat(terms);
-      });
-      return out
-    });
-    const world = nlp.world();
-    doc.compute(world.hooks);
-    return doc
+    return nlp(txt, lex)
   };
 
   // copy constructor methods over
