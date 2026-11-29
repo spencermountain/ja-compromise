@@ -59,6 +59,14 @@ doc.match('#Verb').json()[0].terms[0].tags
 // [ 'Verb', 'PastTense' ]
 ```
 
+### ドキュメント
+
+- [はじめに](./docs/index.md)
+- [タグ一覧](./docs/tagset.md)
+- [検索パターンの書き方](./docs/match.md)
+- [API](./docs/api.md)
+- [貢献するには](./docs/contributing.md)
+
 
 <!-- spacer -->
 <img height="15px" src="https://user-images.githubusercontent.com/399657/68221862-17ceb980-ffb8-11e9-87d4-7b30b6488f16.png"/>
@@ -242,20 +250,35 @@ nlp('五十年').match('#Year').found     // false - fifty years, not the year 5
 <img height="15px" src="https://user-images.githubusercontent.com/399657/68221862-17ceb980-ffb8-11e9-87d4-7b30b6488f16.png"/>
 
 ## 分かち書き - tokenizing
-Japanese isn't written with spaces, so the tokenizer segments by longest-match
-against the lexicon, then repairs what that gets wrong:
+Japanese isn't written with spaces, so the tokenizer weighs every way of cutting
+the text into lexicon words, and takes the cheapest. A run of kanji it can't
+fully account for stays whole:
 
 ```js
-nlp('本を読んでいる人').terms().out('array')
-// [ '本', 'を', '読んでいる', '人' ]
-
-// an unknown verb is still one word - 含む isn't in the lexicon
-nlp('含まれている').terms().out('array')
-// [ '含まれている' ]
+nlp('東京都知事は京都に行きます').terms().out('array')
+// [ '東京都知事', 'は', '京都', 'に', '行きます' ]
 ```
 
-Run `npm run score` to check segmentation and tagging against
-[learn/test/gold.js](./learn/test/gold.js).
+One term is a word and its bound endings. A て-form and the helper verb after
+it are two terms - `.verbs()` puts them back together:
+
+```js
+nlp('行かなければならない').terms().out('array')
+// [ '行かなければ', 'ならない' ]
+
+let doc = nlp('本を読んでいる人')
+doc.terms().out('array')
+// [ '本', 'を', '読んで', 'いる', '人' ]
+doc.verbs().out('array')
+// [ '読んでいる' ]
+doc.text('root')
+// '本を読む人'
+
+// an unknown verb still keeps its endings - 含む isn't in the lexicon
+nlp('含まれました').terms().out('array')
+// [ '含まれました' ]
+```
+
 
 
 ## API
@@ -265,8 +288,17 @@ ja-compromise には、`compromise/one` のすべてのメソッドが含まれ�
 
 | | |
 |---|---|
-| `.verbs()` | every 動詞 in the document |
+| `.verbs()` | every 動詞 in the document, with its helper-verbs |
+| `.verbs().parse()` / `.json()` | each verb's root, class, tense, polarity and politeness |
+| `.verbs().conjugate()` | the full paradigm of each verb |
+| `.verbs().toPastTense()` / `.toPresentTense()` | 食べる ⇄ 食べた |
+| `.verbs().toNegative()` / `.toPositive()` | 食べる ⇄ 食べない |
+| `.verbs().toPolite()` / `.toPlain()` | 食べる ⇄ 食べます |
+| `.verbs().isNegative()` / `.isPolite()` / `.isImperative()` | only those verbs |
 | `.nouns()` | every 名詞 |
+| `.nouns().parse()` / `.json()` | each noun's bare form, number, and following 助詞 |
+| `.nouns().toPlural()` / `.toSingular()` | 子供 ⇄ 子供たち - only people take a plural |
+| `.nouns().isPlural()` / `.isSingular()` | only those nouns |
 | `.adjectives()` | every 形容詞 and 形容動詞 |
 | `.particles()` | every 助詞 |
 | `.romanji()` | the document sounded-out in the latin alphabet |
@@ -407,7 +439,6 @@ _(match methods use the [match-syntax](https://docs.compromise.cool/compromise-m
 _(these methods are on the main `nlp` object)_
 
 - **[nlp.tokenize(str)](https://observablehq.com/@spencermountain/compromise-tokenization)** - parse text without running POS-tagging
-- **[nlp.lazy(str, match)](https://observablehq.com/@spencermountain/compromise-performance)** - scan through a text with minimal analysis
 - **[nlp.plugin({})](https://observablehq.com/@spencermountain/compromise-constructor-methods)** - mix in a compromise-plugin
 - **[nlp.parseMatch(str)](https://observablehq.com/@spencermountain/compromise-constructor-methods)** - pre-parse any match statements into json
 - **[nlp.world()](https://observablehq.com/@spencermountain/compromise-constructor-methods)** - grab or change library internals
@@ -441,8 +472,8 @@ npm watch
 ### 制限 / Known gaps
 * kanji readings are per-character with a small override table, so romanization
   of unfamiliar compounds is often wrong
-* segmentation is greedy longest-match, with no way to weigh one reading of an
-  ambiguous kana string against another
+* segmentation costs are hand-set, not learned from a corpus, so an ambiguous
+  kana string (すもももももも) can still come out wrong
 * compound verbs (吐き出す) split at the first stem unless they're in the lexicon
 * personal names are found from an honorific suffix, not from a name-list
 

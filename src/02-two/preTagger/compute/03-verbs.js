@@ -1,9 +1,42 @@
 import { deconjugate, conjugateVerb } from '../../../01-one/conjugate/index.js'
-import lexicon from '../../../01-one/lexicon/lexicon.js'
+import { isSecondVerb } from '../../../01-one/conjugate/compound.js'
+import lexicon, { roots } from '../../../01-one/lexicon/lexicon.js'
 
 const reason = 'verbSuffix'
 const isKnown = (w) => lexicon.hasOwnProperty(w)
 const scriptOnly = new Set(['Kanji', 'Hiragana', 'Katakana', 'Ascii'])
+
+// two or more katakana or kanji, and する
+const suruVerb = /^(?:[゠-ヿ]{2,}|[一-龯]{2,})する$/
+
+const hasTag = (word, tag) => isKnown(word) && [].concat(lexicon[word]).includes(tag)
+
+// 走り出した is 走り + 出した - a verb's stem, and a second verb.
+// it conjugates on its second half, so that's where its tags come from
+const compoundVerb = function (str) {
+  for (let i = str.length - 2; i >= 1; i -= 1) {
+    const stem = str.slice(0, i)
+    const second = str.slice(i)
+    if (hasTag(stem, 'VerbStem') && hasTag(second, 'Verb') && isSecondVerb(roots[second] || second)) {
+      return { tags: [].concat(lexicon[second]), root: stem + (roots[second] || second) }
+    }
+  }
+  return null
+}
+
+// 歩きやすい is 歩き + やすい - a verb's stem, and 'easy to' or 'hard to'.
+// it's an adjective, and inflects like one - 読みにくかった
+const easyHard = new Set(['やすい', 'にくい'])
+const compoundAdjective = function (str) {
+  for (let i = str.length - 3; i >= 1; i -= 1) {
+    const stem = str.slice(0, i)
+    const second = str.slice(i)
+    if (hasTag(stem, 'VerbStem') && isKnown(second) && easyHard.has(roots[second] || second)) {
+      return { tags: [].concat(lexicon[second]), root: stem + (roots[second] || second) }
+    }
+  }
+  return null
+}
 
 // a verb we've never seen can still be read off its ending.
 // 「散歩した」 is a verb even if 散歩する isn't in the lexicon.
@@ -18,12 +51,24 @@ const tagUnknownVerbs = function (terms, setTag, world) {
     if (term.text.length < 2) {
       return
     }
+    const compound = compoundAdjective(term.text) || compoundVerb(term.text)
+    if (compound !== null) {
+      compound.tags.forEach(tag => setTag([term], tag, world, null, 'compoundVerb'))
+      term.root = compound.root
+      return
+    }
+    // コピーする, 外泊する - a loanword or a compound, and a plain する
+    if (suruVerb.test(term.text)) {
+      ;['Verb', 'Infinitive', 'PresentTense'].forEach(tag => setTag([term], tag, world, null, 'suruVerb'))
+      term.root = term.text
+      return
+    }
     const found = deconjugate(term.text, isKnown)
     if (!found || found.guess === true) {
       return
     }
     found.tags.forEach(tag => setTag([term], tag, world, null, reason))
-    term.root = found.root
+    term.root = roots[found.root] || found.root
   })
 }
 
@@ -34,7 +79,7 @@ const tagSuruVerbs = function (terms, setTag, world) {
     if (!t.tags.has('Verb')) {
       continue
     }
-    if (/^(し|す|さ)/.test(t.text) === false) {
+    if (/^[しすさ]/.test(t.text) === false) {
       continue
     }
     const prev = terms[i - 1]
@@ -74,8 +119,9 @@ const tagCompoundVerbs = function (terms, setTag, world) {
     if (!isAspect.has(t.text) && !isHelper.has(t.text)) {
       continue
     }
+    // 読んで|いる is two terms, but one progressive verb - #Progressive finds both
     if (isAspect.has(t.text)) {
-      setTag([prev], 'Progressive', world, null, 'compoundVerb')
+      setTag([prev, t], 'Progressive', world, null, 'compoundVerb')
     }
     ;['PastTense', 'Negative', 'Polite'].forEach(tag => {
       if (t.tags.has(tag)) {
@@ -96,7 +142,8 @@ const tagAuxiliary = function (terms, setTag, world) {
     if (!prev) {
       continue
     }
-    if (!prev.tags.has('Verb') && !prev.tags.has('Adjective') && !prev.tags.has('Noun')) {
+    // (a particle is no verb - お金|が|ない)
+    if (!prev.tags.has('Verb') && !prev.tags.has('Adjective') && !prev.tags.has('Noun') && !prev.tags.has('Particle')) {
       setTag([prev], 'Verb', world, null, 'beforeAuxiliary')
     }
     // ませんでした after 行き makes the whole phrase past-polite-negative
@@ -109,3 +156,4 @@ const tagAuxiliary = function (terms, setTag, world) {
 }
 
 export default { tagUnknownVerbs, tagSuruVerbs, tagAuxiliary, tagCompoundVerbs }
+export { isAspect, isHelper }

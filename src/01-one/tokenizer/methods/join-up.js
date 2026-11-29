@@ -1,10 +1,18 @@
-import lexicon from '../../lexicon/lexicon.js'
-import { getType, isKanji } from './lib.js'
+import ownLexicon from '../../lexicon/lexicon.js'
+import { getType, isKanji, isKatakana } from './lib.js'
 
 // suffixes that belong to the word in front of them
 const suffixes = new Set(['たち', '達'])
 // honorific prefixes that belong to the word behind them
 const prefixes = new Set(['お', 'ご', '御'])
+
+// アメリカ + 人, フランス + 語
+const ofCountry = new Set(['人', '語', '製', '産'])
+const isCountry = function (lexicon, str) {
+  const tags = lexicon[str]
+  return tags === 'Country' || (Array.isArray(tags) && tags.includes('Country'))
+}
+const allKatakana = (str) => str.length > 1 && str.split('').every(c => isKatakana(c) || c === 'ー')
 
 // two unknown characters may only merge if they're the same script.
 // 'kanji then hiragana' used to merge too, which glued particles onto nouns.
@@ -18,7 +26,7 @@ const MAX_RUN = 4
 const runLimit = (type) => (type === 'kanji' || type === 'hiragana' ? MAX_RUN : Infinity)
 
 /** glue neighbouring unknown characters into plausible words */
-const joinUp = function (arr) {
+const joinUp = function (arr, lexicon = ownLexicon) {
   const out = []
   for (let i = 0; i < arr.length; i += 1) {
     const c = arr[i]
@@ -31,13 +39,26 @@ const joinUp = function (arr) {
       out[out.length - 1] = last + c
       continue
     }
+    // アメリカ + 人
+    if (ofCountry.has(c) && last && isCountry(lexicon, last)) {
+      out[out.length - 1] = last + c
+      continue
+    }
+    // キャンプ + 用, テレビ + 局 - a lone kanji we don't know, after a loanword, is its suffix
+    const after = arr[i + 1]
+    if (c.length === 1 && isKanji(c) && !lexicon[c] && last && allKatakana(last) && !(after && isKanji(after[0]))) {
+      out[out.length - 1] = last + c
+      continue
+    }
     // お + 金,  ご + 飯
-    if (prefixes.has(c) && arr[i + 1] && isKanji(arr[i + 1][0]) && !lexicon[c]) {
+    // (お is an interjection too - but not when a kanji comes straight after it)
+    if (prefixes.has(c) && arr[i + 1] && isKanji(arr[i + 1][0])) {
       out.push(c + arr[i + 1])
       i += 1
       continue
     }
-    if (c.length === 1 && !lexicon[c]) {
+    // 第 is the ordinal prefix - 第|三|回 stays apart, so the number can be read
+    if (c.length === 1 && !lexicon[c] && c !== '第') {
       const type = getType(c)
       let run = c
       // race ahead, joining same-script characters.
@@ -54,6 +75,11 @@ const joinUp = function (arr) {
         }
         run += next
         i += 1
+      }
+      // マリ + ア - katakana we don't know, right after a loanword, is the rest of that word
+      if (type === 'katakana' && last && allKatakana(last)) {
+        out[out.length - 1] = last + run
+        continue
       }
       out.push(run)
       continue

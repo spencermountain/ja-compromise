@@ -79,17 +79,7 @@ const tagDates = function (terms, setTag, world) {
     i += 1
   }
 
-  // ---- 三時半, 一時間半 - 半 is the 'half' after a time ----
-  terms.forEach((t, i) => {
-    if (t.text !== '半' || i === 0) {
-      return
-    }
-    const prev = terms[i - 1]
-    if (prev.tags.has('TimeCounter') || prev.tags.has('DurationCounter')) {
-      setTag([t], prev.tags.has('TimeCounter') ? 'Time' : 'Duration', world, null, reason)
-      setTag([t], 'Date', world, null, reason)
-    }
-  })
+  // (三時半 and 一時間半 are done in ../../leftRight/by-word.js)
 
   // ---- 午前/午後 belong to the time beside them ----
   terms.forEach((t, i) => {

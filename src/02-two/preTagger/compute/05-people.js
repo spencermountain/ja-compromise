@@ -8,7 +8,9 @@ const tagPeople = function (terms, setTag, world) {
       continue
     }
     const prev = terms[i - 1]
-    if (prev && !prev.tags.has('Verb') && !prev.tags.has('Particle')) {
+    // 新しい|先生 is no name - only a noun, or a word we don't know, can be
+    const notName = ['Verb', 'Particle', 'Adjective', 'Adverb', 'Determiner', 'Conjunction', 'Expression', 'Value', 'Date', 'Pronoun']
+    if (prev && !notName.some(tag => prev.tags.has(tag))) {
       setTag([prev], 'Person', world, null, reason)
     }
   }

@@ -25,6 +25,8 @@ const preTagger = function (view) {
   view.document.forEach(terms => {
     // 1. which script is each token written in?
     tagScript(terms, setTag, world)
+    // お元気 is 元気
+    adjectives.honorificPrefix(terms, setTag, world)
     // 2. verbs we don't have in the lexicon, read off their conjugation
     verbs.tagUnknownVerbs(terms, setTag, world)
     // 3. い-adjectives by their shape
@@ -41,6 +43,9 @@ const preTagger = function (view) {
     tagNumbers(terms, setTag, world)
     // 9. dates and times, built out of number + counter
     tagDates(terms, setTag, world)
+    // rules for one word, by the word or tag on either side of it - 三時半, 新しい先生
+    const clauses = world.methods.two.quickSplit([terms])
+    world.methods.two.leftRight(clauses, world.model.two.leftRight, world)
     // 10. plural and honorific suffixes
     adjectives.nounSuffixes(terms, setTag, world)
     tagPeople(terms, setTag, world)

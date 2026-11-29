@@ -13,6 +13,9 @@ const nounBefore = {
   'より': 'Noun',
   'の': 'Possessive',
 }
+// …but a kana adverb can come before these, and stay an adverb
+const kanaAdverbBefore = new Set(['の', 'より'])
+const allKana = /^[ぁ-ゖー]+$/
 // に and で follow nouns, but also verb-stems (見に行く) and な-adjectives (静かで)
 const softNounBefore = new Set(['に', 'で', 'と', 'も'])
 
@@ -29,7 +32,9 @@ const tagParticles = function (terms, setTag, world) {
     // な before a noun is the adnominal copula (静かな人), not a final particle
     if (str === 'な' && next && !next.tags.has('Verb')) {
       setTag([t], 'AdnominalParticle', world, null, reason)
-      if (prev) {
+      // (雨|な|のに - a noun we know is still a noun, before なので and なのに)
+      const isNoun = prev && prev.tags.has('Noun') && !prev.tags.has('Adjective') && (next.text === 'ので' || next.text === 'のに')
+      if (prev && !isNoun) {
         setTag([prev], 'NaAdjective', world, null, reason)
       }
       continue
@@ -56,12 +61,30 @@ const tagParticles = function (terms, setTag, world) {
       setTag([t], 'Gerund', world, null, reason)
       continue
     }
+    // 撮るのが趣味で、… - 'X is my hobby, and …' is the copula too, closing its clause
+    if (str === 'で' && prev && prev.tags.has('Noun') && /^[、,]/.test(t.post || '') && terms[i - 2] && terms[i - 2].text === 'が') {
+      setTag([t], 'Copula', world, null, reason)
+      setTag([t], 'Gerund', world, null, reason)
+      continue
+    }
 
     // a particle never marks another particle
     if (!prev || prev.tags.has('Particle')) {
       continue
     }
     if (nounBefore[str] !== undefined) {
+      // 遅く|まで, 早く|から - an adverb stays one
+      if (prev.tags.has('Adverb') && (str === 'まで' || str === 'から')) {
+        continue
+      }
+      // たくさん|の, いつも|より - and so does a kana one, here.  (普通|の is a noun)
+      if (prev.tags.has('Adverb') && kanaAdverbBefore.has(str) && allKana.test(prev.text)) {
+        continue
+      }
+      if (prev.tags.has('Expression') && str === 'が' && /^[、,]/.test(t.post || '')) {
+        // すみません|が、 - 'excuse me, but'
+        continue
+      }
       if (!prev.tags.has('Verb') && !prev.tags.has('Adjective')) {
         setTag([prev], nounBefore[str], world, null, reason)
       } else if (str === 'の' || str === 'が') {

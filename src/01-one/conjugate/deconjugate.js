@@ -1,5 +1,6 @@
 import { aRow, iRow, eRow, oRow } from './kana.js'
 import conjugateVerb from './conjugate-verb.js'
+import copula from './copula.js'
 
 // reverse the vowel-row tables, so we can walk a conjugated form back to its dictionary-form
 const invert = (obj) => Object.keys(obj).reduce((h, k) => { h[obj[k]] = k; return h }, {})
@@ -62,6 +63,27 @@ const defaultDict = function (stem, base) {
 // `base` says which of the five 活用形 the remaining stem is.
 const suffixes = [
   ['ませんでした', ['Verb', 'PastTense', 'Polite', 'Negative'], 'masu'],
+  // 食べたい inflects again, like an adjective
+  ['たくなかった', ['Verb', 'Desire', 'PastTense', 'Negative'], 'masu'],
+  ['たくない', ['Verb', 'Desire', 'PresentTense', 'Negative'], 'masu'],
+  ['たかった', ['Verb', 'Desire', 'PastTense'], 'masu'],
+  ['たくて', ['Verb', 'Desire', 'Gerund'], 'masu'],
+  ['たければ', ['Verb', 'Desire', 'ConditionalVerb'], 'masu'],
+  // spoken contractions - なければ → なきゃ,  てしまった → ちゃった,  ていた → てた
+  ['なくちゃ', ['Verb', 'ConditionalVerb', 'Negative'], 'neg'],
+  ['なきゃ', ['Verb', 'ConditionalVerb', 'Negative'], 'neg'],
+  ['ちゃった', ['Verb', 'PastTense'], 'ta'],
+  ['じゃった', ['Verb', 'PastTense'], 'ta'],
+  ['ちゃって', ['Verb', 'Gerund'], 'ta'],
+  ['じゃって', ['Verb', 'Gerund'], 'ta'],
+  ['ちゃう', ['Verb', 'PresentTense'], 'ta'],
+  ['じゃう', ['Verb', 'PresentTense'], 'ta'],
+  ['てます', ['Verb', 'Progressive', 'PresentTense', 'Polite'], 'te'],
+  ['でます', ['Verb', 'Progressive', 'PresentTense', 'Polite'], 'te'],
+  ['てない', ['Verb', 'Progressive', 'PresentTense', 'Negative'], 'te'],
+  ['でない', ['Verb', 'Progressive', 'PresentTense', 'Negative'], 'te'],
+  ['てた', ['Verb', 'Progressive', 'PastTense'], 'te'],
+  ['でた', ['Verb', 'Progressive', 'PastTense'], 'te'],
   ['なかったら', ['Verb', 'ConditionalVerb', 'Negative'], 'neg'],
   ['なければ', ['Verb', 'ConditionalVerb', 'Negative'], 'neg'],
   ['ましょう', ['Verb', 'Volitional', 'Polite'], 'masu'],
@@ -96,6 +118,8 @@ const suffixes = [
   ['でる', ['Verb', 'Progressive', 'PresentTense'], 'te'],
   ['た', ['Verb', 'PastTense'], 'ta'],
   ['だ', ['Verb', 'PastTense'], 'ta'],
+  // 知らん, わからん - a spoken ない
+  ['ん', ['Verb', 'PresentTense', 'Negative'], 'neg', 'strict'],
   ['て', ['Verb', 'Gerund'], 'te'],
   ['で', ['Verb', 'Gerund'], 'te'],
   ['ば', ['Verb', 'ConditionalVerb'], 'cond'],
@@ -136,6 +160,12 @@ const toDict = function (stem, base) {
  * `isKnown` lets the caller disambiguate 書いた (書く) from a hypothetical 書いる.
  */
 const deconjugate = function (str, isKnown) {
+  // the copula is irregular - だった is だ, not a godan だく.
+  // only a whole-word match counts, so 抱いた and 読んだ are untouched
+  if (str && copula.hasOwnProperty(str)) {
+    const { root, tags } = copula[str]
+    return { root, tags: ['Verb'].concat(tags), candidates: [root] }
+  }
   if (!str || str.length < 2) {
     return null
   }
@@ -145,8 +175,30 @@ const deconjugate = function (str, isKnown) {
       continue
     }
     const stem = str.slice(0, -suffix.length)
+    // plenty of nouns end in ん - みかん, やかん - so the stem has to be written in kanji
+    if (suffix === 'ん' && !/[一-龯]/.test(stem)) {
+      continue
+    }
     // 'た'/'だ'/'て'/'で' hang off the 音便 kana, which belongs to the stem
-    const candidates = toDict(stem, base)
+    let candidates = toDict(stem, base)
+    if (base === 'te' || base === 'ta') {
+      // …and that kana decides the voicing - 読んで and 泳いで, but 書いて and
+      // 待って.  「うんて」 is not a form of 産む
+      const voiced = /^[でだじ]/.test(suffix)
+      const onbin = stem[stem.length - 1]
+      if ((onbin === 'ん' && !voiced) || ((onbin === 'っ' || onbin === 'し') && voiced)) {
+        continue
+      }
+      if (onbin === 'い') {
+        const want = voiced ? 'ぐ' : 'く'
+        const godan = candidates.filter(c => c.endsWith(want))
+        // an ichidan stem can end in い too - 用いて
+        candidates = voiced ? godan : godan.concat(candidates.filter(c => c.endsWith('る')))
+      } else if (voiced && onbin !== 'ん') {
+        // an ichidan verb never voices - 食べて
+        continue
+      }
+    }
     if (candidates.length === 0) {
       continue
     }
@@ -174,5 +226,5 @@ const deconjugate = function (str, isKnown) {
 }
 
 export default deconjugate
-// exported so tests/tagset.test.js can check these tags are declared
+// exported so tests/unit/tagger/tagset.test.js can check these tags are declared
 export { suffixes }
